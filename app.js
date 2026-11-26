@@ -2213,45 +2213,37 @@ async function deleteMilestone(task, idx) {
 const userDocRef = () => db.collection('users').doc(currentUserUid);
 
 /**
- * Called once per user per device (checked via localStorage).
- * Creates four starter lists with sample tasks so every user
- * — new or returning — gets them on their first login after this deploy.
- *
- * Also checks if lists with these names already exist on Firestore
- * (e.g., created on another device) to avoid duplication.
+ * Crea le liste iniziali (tutorial compreso) SOLO al primo accesso di un
+ * utente nuovo. Il flag sta su Firestore (users/<uid>.defaultListsSeeded),
+ * quindi vale su tutti i dispositivi: se l'utente elimina le liste, non
+ * ricompaiono più (anche svuotando la cache o cambiando telefono).
  */
-async function seedDefaultListsIfNeeded() {
-  const flagKey = `defaultListsSeeded_${currentUserUid}`;
-  if (localStorage.getItem(flagKey)) return; // already seeded on this device
-  
-  const defaultNames = [
-    '🪄 Come usare Todo',
-    '🏠 Cose di casa',
-    '💼 Lavoro',
-    '📖 Libri da leggere',
-  ];
+async function seedDefaultListsIfNeeded(user) {
+  const userRef = userDocRef();
+  const ref     = listsRef();
 
-  try {
-    // Check if any default list already exists on Firestore
-    const listsSnap = await listsRef().get();
-    const existingNames = listsSnap.docs.map(d => d.data().name || '');
-    const alreadyExists = defaultNames.some(name => existingNames.includes(name));
-    
-    if (!alreadyExists) {
-      // Only create if none of them exist
-      await createDefaultLists();
-    }
-    
-    localStorage.setItem(flagKey, '1'); // mark after successful check
-  } catch (err) {
-    console.warn('seed failed', err);
-  }
+  // Dal server (non dalla cache): offline fallisce e si riprova al prossimo avvio
+  const userSnap = await userRef.get({ source: 'server' });
+  if (userSnap.exists && userSnap.data().defaultListsSeeded) return;
+
+  // "Utente nuovo" = account creato da meno di un giorno e senza nessuna lista.
+  // Chi usava già l'app riceve solo il flag.
+  const listsSnap = await ref.limit(1).get({ source: 'server' });
+  const createdAt = Date.parse(user.metadata.creationTime);
+  const isNewUser = listsSnap.empty && Date.now() - createdAt < 86400000;
+
+  // Transazione: due schede/dispositivi aperti insieme non creano doppioni
+  await db.runTransaction(async tx => {
+    const fresh = await tx.get(userRef);
+    if (fresh.exists && fresh.data().defaultListsSeeded) return;
+    if (isNewUser) createDefaultLists(tx, ref);
+    tx.set(userRef, { defaultListsSeeded: true }, { merge: true });
+  });
 }
 
-async function createDefaultLists() {
-  const batch = db.batch();
-  const now   = firebase.firestore.FieldValue.serverTimestamp();
-  const ref   = listsRef();
+/** Aggiunge le liste iniziali a `writer` (transazione o batch). */
+function createDefaultLists(writer, ref) {
+  const now = firebase.firestore.FieldValue.serverTimestamp();
 
   const bookMilestones = () => [
     { id: 'm1', name: 'Comprare', done: false },
@@ -2332,13 +2324,13 @@ async function createDefaultLists() {
 
   for (const list of defaults) {
     const listRef = ref.doc();
-    batch.set(listRef, {
+    writer.set(listRef, {
       name: list.name, starred: list.starred, order: list.order,
       createdAt: now,
     });
     list.tasks.forEach((task, i) => {
-      const taskRef = tasksRef(listRef.id).doc();
-      batch.set(taskRef, {
+      const taskRef = listRef.collection('tasks').doc();
+      writer.set(taskRef, {
         name: task.name, completed: false, notes: '', order: i,
         deadline: null,
         plannedPeriod: task.plannedPeriod || null,
@@ -2348,8 +2340,6 @@ async function createDefaultLists() {
       });
     });
   }
-
-  await batch.commit();
 }
 
 // ============================================================
@@ -2428,9 +2418,12 @@ function showHomepage() {
   renderHomepage();
 }
 
-function showTimeline() {
+/** `scrollPos` valorizzato = si torna all'Agenda nel punto in cui la si era lasciata */
+function showTimeline(scrollPos = null) {
   hideAllViews();
   el.timelineView.classList.remove('hidden');
+  state.timelineRestoreTop = scrollPos;
+  if (scrollPos === null) el.timelineContent.innerHTML = ''; // apertura dal menu: si parte dall'alto
   state.activeListId = null;
   if (state.unsubscribeTasks) { state.unsubscribeTasks(); state.unsubscribeTasks = null; }
   closeDetailPanel();
@@ -2672,11 +2665,24 @@ function renderHomeCardTasks(listId, tasks) {
  * group them by period (or "Senza periodo" at the end),
  * and render period-header sections.
  */
+let timelineRenderSeq = 0;
+
+// A seconda dello schermo scorre il riquadro dell'Agenda, l'area principale o la pagina
+const timelineScrollers = () =>
+  [el.timelineContent, document.getElementById('main'), document.scrollingElement];
+const getTimelineScroll = () => timelineScrollers().map(s => s.scrollTop);
+const setTimelineScroll = tops => timelineScrollers().forEach((s, i) => { s.scrollTop = tops[i]; });
+
 async function renderTimeline() {
   if (el.timelineView.classList.contains('hidden')) return;
+  const seq = ++timelineRenderSeq;
 
-  el.timelineContent.innerHTML =
-    '<div class="timeline-loading">Caricamento…</div>';
+  // "Caricamento…" solo se non c'è ancora nulla: sostituire la lista mentre si
+  // aggiorna riporterebbe lo scorrimento all'inizio
+  if (!el.timelineContent.querySelector('.timeline-section')) {
+    el.timelineContent.innerHTML =
+      '<div class="timeline-loading">Caricamento…</div>';
+  }
 
   let allTasks;
   try {
@@ -2696,6 +2702,8 @@ async function renderTimeline() {
   await Promise.all(tlListIds.map(lid =>
     autoAdvanceOverdueTasks(lid, allTasks.filter(t => t.listId === lid), true)
   ));
+
+  if (seq !== timelineRenderSeq) return; // nel frattempo è partito un aggiornamento più recente
 
   const showCompleted = el.toggleShowCompleted.checked;
   // If "show completed" is enabled: include all still-uncompleted tasks
@@ -2732,6 +2740,8 @@ async function renderTimeline() {
     groups.get(groupKey).tasks.push(task);
   });
 
+  const scrollPos = state.timelineRestoreTop ?? getTimelineScroll();
+  state.timelineRestoreTop = null;
   el.timelineContent.innerHTML = '';
 
   groups.forEach(({ period, tasks }) => {
@@ -2783,7 +2793,7 @@ async function renderTimeline() {
             ${(() => { if (!isRecurringTask(task) || isCompletedToday(task)) return ''; const bc = getRecurrenceColor(task.recurrence.type); const lb = getRecurrenceLabel(task.recurrence); return `<span class="task-recurrence-badge" style="color:${bc};border-color:${bc}50;background:${bc}18" title="${lb}">↻ ${lb}</span>`; })()}
           </div>
         </div>
-        ${tlNextKey ? `<button class="tl-postpone-btn" title="Rimanda: ${tlNextPeriod ? tlNextPeriod.label : ''}">»</button>` : ''}
+        ${tlNextKey ? `<button class="tl-postpone-btn" title="${postponeTitle(tlNextPeriod)}">»</button>` : ''}
       `;
 
       // ── Milestone inline row: barra + chip, sotto il nome ────
@@ -2848,14 +2858,8 @@ async function renderTimeline() {
       });
 
       if (tlNextKey) {
-        row.querySelector('.tl-postpone-btn').addEventListener('click', async e => {
-          e.stopPropagation();
-          const p = getPeriod(tlNextKey);
-          await updateTaskInList(task.listId, task.id, {
-            plannedPeriod:      tlNextKey,
-            plannedPeriodUntil: p ? p.getEnd() : null,
-            overdue:            false,
-          });
+        bindPostponeButton(row.querySelector('.tl-postpone-btn'), task, tlNextKey, async data => {
+          await updateTaskInList(task.listId, task.id, data);
           renderTimeline();
         });
       }
@@ -2863,6 +2867,7 @@ async function renderTimeline() {
       // Row click: navigate to the list and open the detail panel (returning to timeline on close)
       row.addEventListener('click', () => {
         state.detailReturnView = 'timeline';
+        state.timelineSavedTop = getTimelineScroll();
         openList(task.listId, task.id);
       });
 
@@ -2872,6 +2877,8 @@ async function renderTimeline() {
     section.appendChild(list);
     el.timelineContent.appendChild(section);
   });
+
+  setTimelineScroll(scrollPos);
 }
 
 
@@ -2893,6 +2900,117 @@ function getCurrentSortMode() {
   return el.listSortSelect?.value || 'inserimento';
 }
 
+
+
+// ============================================================
+// RIMANDA (»)
+// Un clic: periodo successivo. Doppio clic, pressione lunga o
+// tasto destro: finestrella per scegliere il periodo.
+// ============================================================
+
+const LONG_PRESS_MS   = 500;
+const DOUBLE_CLICK_MS = 300;
+
+function postponeTitle(nextPeriod) {
+  return escapeHtml(`Rimanda: ${nextPeriod ? nextPeriod.label : ''} (doppio clic o tieni premuto per scegliere)`);
+}
+
+/** `apply(data)` salva sul task i campi del nuovo periodo */
+function bindPostponeButton(btn, task, nextKey, apply) {
+  let pressTimer = null;
+  let clickTimer = null;
+  let longPressed = false;
+
+  const moveTo = key => {
+    const p = getPeriod(key);
+    return apply({
+      plannedPeriod:      key,
+      plannedPeriodUntil: p ? p.getEnd() : null,
+      overdue:            false,
+    });
+  };
+  const openPicker = () => {
+    clearTimeout(pressTimer);
+    clearTimeout(clickTimer);
+    clickTimer = null;
+    openPostponePicker(btn, task.plannedPeriod, moveTo);
+  };
+  const cancelPress = () => clearTimeout(pressTimer);
+
+  btn.addEventListener('pointerdown', e => {
+    longPressed = false;
+    if (e.button !== 0) return;
+    pressTimer = setTimeout(() => { longPressed = true; openPicker(); }, LONG_PRESS_MS);
+  });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => btn.addEventListener(ev, cancelPress));
+
+  // Tasto destro su desktop; su Android è anche l'effetto della pressione lunga
+  btn.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    longPressed = true;
+    openPicker();
+  });
+
+  btn.addEventListener('click', e => {
+    e.stopPropagation();
+    if (longPressed) { longPressed = false; return; }
+    if (clickTimer) { openPicker(); return; } // secondo clic
+    // Si aspetta un attimo per capire se arriva un secondo clic
+    clickTimer = setTimeout(() => { clickTimer = null; moveTo(nextKey); }, DOUBLE_CLICK_MS);
+  });
+}
+
+function closePostponePicker() {
+  document.getElementById('postpone-backdrop')?.remove();
+}
+
+function openPostponePicker(anchor, currentKey, onPick) {
+  closePostponePicker();
+  const rect = anchor.getBoundingClientRect();
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'postpone-backdrop';
+  const menu = document.createElement('div');
+  menu.id = 'postpone-picker';
+  menu.innerHTML = '<div class="postpone-picker-title">Rimanda a…</div>';
+
+  const now = Date.now();
+  orderedPeriods().forEach(p => {
+    // Periodi personalizzati a date fisse già finiti: nascosti
+    if (p.isCustom && p.type === 'once' && !p.repeatYearly && p.getEnd() !== null && p.getEnd() < now) return;
+    const opt = document.createElement('button');
+    opt.type = 'button';
+    opt.className = 'postpone-option' + (p.key === currentKey ? ' current' : '');
+    opt.disabled = p.key === currentKey;
+    opt.style.setProperty('--period-color', p.color);
+    opt.textContent = p.label;
+    opt.addEventListener('click', () => { closePostponePicker(); onPick(p.key); });
+    menu.appendChild(opt);
+  });
+
+  // Si chiude toccando fuori. Il controllo su pointerdown evita che il rilascio
+  // della pressione lunga richiuda subito la finestrella.
+  let downOutside = false;
+  backdrop.addEventListener('pointerdown', e => { downOutside = e.target === backdrop; });
+  backdrop.addEventListener('click', e => {
+    e.stopPropagation();
+    if (downOutside && e.target === backdrop) closePostponePicker();
+  });
+  backdrop.addEventListener('contextmenu', e => e.preventDefault());
+
+  backdrop.appendChild(menu);
+  document.body.appendChild(backdrop);
+
+  // Accanto al tasto, sempre dentro lo schermo
+  const margin = 8;
+  const w = menu.offsetWidth, h = menu.offsetHeight;
+  const left = Math.max(margin, Math.min(rect.right - w, window.innerWidth - w - margin));
+  let top = rect.bottom + 6;
+  if (top + h > window.innerHeight - margin) top = Math.max(margin, rect.top - h - 6);
+  menu.style.left = `${left}px`;
+  menu.style.top  = `${top}px`;
+}
 
 
 // ============================================================
@@ -2951,7 +3069,7 @@ function renderTaskList() {
         ${!isDone && task.milestones && task.milestones.length > 0 ? buildTaskMilestonesHtml(task) : ''}
       </div>
       ${task.notes && !isDone ? '<span class="task-has-notes" title="Ha note"></span>' : ''}
-      ${nextKey ? `<button class="task-postpone-btn" title="Rimanda: ${getPeriod(nextKey)?.label || ''}">»</button>` : ''}
+      ${nextKey ? `<button class="task-postpone-btn" title="${postponeTitle(getPeriod(nextKey))}">»</button>` : ''}
     `;
 
     li.querySelector('[data-action="check"]').addEventListener('click', e => {
@@ -2959,15 +3077,9 @@ function renderTaskList() {
       updateTask(task.id, buildCompleteUpdate(task, !isDailyTaskEffectivelyCompleted(task)));
     });
     if (nextKey) {
-      li.querySelector('.task-postpone-btn').addEventListener('click', e => {
-        e.stopPropagation();
-        const p = getPeriod(nextKey);
-        updateTask(task.id, {
-          plannedPeriod:      nextKey,
-          plannedPeriodUntil: p ? p.getEnd() : null,
-          overdue:            false,
-        });
-      });
+      const listId = state.activeListId;
+      bindPostponeButton(li.querySelector('.task-postpone-btn'), task, nextKey,
+        data => updateTaskInList(listId, task.id, data));
     }
     li.addEventListener('click', () => openDetailPanel(task.id));
     
@@ -3408,7 +3520,7 @@ function closeDetailPanel() {
   el.overlay.classList.add('hidden');
   setTimeout(() => {
     el.detailPanel.classList.add('hidden');
-    if (returnView === 'timeline') showTimeline();
+    if (returnView === 'timeline') showTimeline(state.timelineSavedTop);
   }, 310);
 }
 
@@ -3587,7 +3699,7 @@ function bindEvents() {
   if (el.btnSidebarNewTask) el.btnSidebarNewTask.addEventListener('click', handleSidebarNewTask);
   el.btnNewListHome.addEventListener('click', showModal);
   el.btnHome.addEventListener('click', showHomepage);
-  el.btnTimeline.addEventListener('click', showTimeline);
+  el.btnTimeline.addEventListener('click', () => showTimeline());
   if (el.btnCalendar) el.btnCalendar.addEventListener('click', showCalendar);
     // ── Cerchio giallo mobile: apre/chiude l'indice come dropdown ──
   if (el.btnMobileMenu) {
@@ -4013,7 +4125,7 @@ function bindEvents() {
   });
 
   // Timeline: re-render when "show completed" toggle changes
-  el.toggleShowCompleted.addEventListener('change', renderTimeline);
+  el.toggleShowCompleted.addEventListener('change', () => renderTimeline());
 
   // ── Timeline quick-add (urgent task) ────────────────────────
   if (el.btnTimelineQuickAdd) {
@@ -4146,7 +4258,8 @@ function bindEvents() {
       return;
     }
     if (e.key === 'Escape') {
-      if (el.searchBackdrop && !el.searchBackdrop.classList.contains('hidden')) closeSearch();
+      if (document.getElementById('postpone-backdrop')) closePostponePicker();
+      else if (el.searchBackdrop && !el.searchBackdrop.classList.contains('hidden')) closeSearch();
       else if (!el.modalBackdrop.classList.contains('hidden')) hideModal();
       else if (!(document.getElementById('custom-periods-backdrop')?.classList.contains('hidden'))) closeCustomPeriodsModal();
       else if (!el.detailPanel.classList.contains('hidden')) closeDetailPanel();
@@ -4927,7 +5040,7 @@ function init() {
         try {
           listenLists();
           listenCustomPeriods();
-          seedDefaultListsIfNeeded().catch(err => console.warn('seed failed', err));
+          seedDefaultListsIfNeeded(user).catch(err => console.warn('seed failed', err));
         } catch (err) { console.error('listenLists failed', err); }
       } else {
         currentUserUid = null;
