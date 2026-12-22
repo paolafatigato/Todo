@@ -5609,3 +5609,38 @@ button:disabled, select:disabled, input:disabled { opacity: 0.5; cursor: not-all
 /* Calendario: dati in aggiornamento (la griglia è già visibile) */
 #calendar-view.is-loading #calendar-grid { opacity: 0.6; transition: opacity 150ms; }
 #calendar-view.is-loading #cal-month-label::after { content: ' …'; color: var(--text-muted); }
+
+/* ============================================================
+   SCADUTI — "non fatto in tempo", archivio finché non si elimina
+   ============================================================ */
+#btn-miss-task {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1.5px dashed var(--dark-red);
+  color: var(--dark-red);
+  background: transparent;
+  font-weight: 600;
+}
+#btn-miss-task:hover { background: rgba(206,45,79,0.07); }
+.miss-btn:hover { color: var(--dark-red); }
+
+.missed-archive {
+  margin-top: 20px;
+  background: var(--surface);
+  border: 1px dashed var(--text-muted);
+  border-radius: var(--radius);
+  padding: 4px 14px 10px;
+}
+.missed-archive summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 0; cursor: pointer; font-weight: 700; color: var(--text-muted); list-style: none;
+}
+.missed-archive summary::-webkit-details-marker { display: none; }
+.missed-archive[open] summary { border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.missed-row {
+  display: flex; align-items: center; gap: 4px;
+  padding: 8px 4px; border-radius: var(--radius-sm); cursor: pointer; opacity: 0.85;
+}
+.missed-row:hover { background: var(--bg); opacity: 1; }
+.missed-row .tl-body { flex: 1; min-width: 0; }
+.missed-row .skip-btn { opacity: 1; }

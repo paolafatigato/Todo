@@ -671,6 +671,86 @@ async function setTaskSkipped(listId, task, iso, skipped) {
   task.skippedDates = [...set].sort();
 }
 
+// ─── NON FATTO / SCADUTO ──────────────────────────────────────
+// Per i task non ricorrenti: "non ho fatto in tempo". Il task esce dalle cose da
+// fare ma resta nell'archivio dei "scaduti" (Agenda, lista, calendario nel giorno
+// in cui l'ho segnato) finché non lo elimino. Non conta come fatto.
+// Campi: task.missed (bool), task.missedDate ('YYYY-MM-DD'), task.missedAt.
+
+function canMissTask(task) { return !canSkipTask(task) && !task.completed && !task.missed; }
+
+async function setTaskMissed(listId, task, missed) {
+  const FV = firebase.firestore.FieldValue;
+  const data = missed
+    ? { missed: true, missedDate: todayIsoNow(), missedAt: FV.serverTimestamp(), overdue: false }
+    : { missed: false, missedDate: null, missedAt: null };
+  await tasksRef(listId).doc(task.id).update(data);
+  task.missed = !!missed;
+  task.missedDate = missed ? data.missedDate : null;
+}
+
+function missButtonHtml(cls) {
+  const t = 'Non fatto in tempo: lo sposto tra gli scaduti (resta in archivio)';
+  return `<button type="button" class="skip-btn miss-btn ${cls}" title="${t}" aria-label="${t}">⌛</button>`;
+}
+
+/** Elimina definitivamente un task di una lista qualsiasi (usato dall'archivio scaduti) */
+async function deleteTaskFromList(listId, task) {
+  await tasksRef(listId).doc(task.id).delete();
+  rememberRemovedAgendaTask(listId, task);
+  deleteCompletionLogForTask(task.id);
+}
+
+let missedArchiveOpen = false;
+
+/** Archivio "⌛ Scaduti" in fondo all'Agenda (tutte le liste) */
+function appendMissedArchive(allTasks) {
+  const missed = allTasks.filter(t => t.missed)
+    .sort((a, b) => (b.missedDate || '').localeCompare(a.missedDate || '') || (a.name || '').localeCompare(b.name || ''));
+  if (missed.length === 0) return;
+  const listNames = {};
+  state.lists.forEach(l => { listNames[l.id] = l.name; });
+
+  const box = document.createElement('details');
+  box.className = 'missed-archive';
+  box.open = missedArchiveOpen;
+  box.addEventListener('toggle', () => { missedArchiveOpen = box.open; });
+  box.innerHTML = `<summary><span>⌛ Scaduti — non fatti</span><span class="timeline-section-count">${missed.length}</span></summary>`;
+
+  missed.forEach(task => {
+    const row = document.createElement('div');
+    row.className = 'missed-row';
+    row.innerHTML = `
+      <div class="tl-body">
+        <span class="tl-name">${escapeHtml(task.name)}</span>
+        <div class="tl-meta">
+          <span class="tl-list-tag">${escapeHtml(listNames[task.listId] || '–')}</span>
+          ${task.missedDate ? `<span class="skipped-badge">scaduto il ${formatDeadline(task.missedDate)}</span>` : ''}
+        </div>
+      </div>
+      <button type="button" class="skip-btn missed-restore" title="Ripristina tra le cose da fare" aria-label="Ripristina">↩</button>
+      <button type="button" class="skip-btn missed-delete" title="Elimina definitivamente" aria-label="Elimina definitivamente">🗑</button>`;
+    row.querySelector('.missed-restore').addEventListener('click', async e => {
+      e.stopPropagation();
+      await setTaskMissed(task.listId, task, false);
+      renderTimeline();
+    });
+    row.querySelector('.missed-delete').addEventListener('click', async e => {
+      e.stopPropagation();
+      if (!confirm('Eliminare definitivamente questo task?')) return;
+      await deleteTaskFromList(task.listId, task);
+      renderTimeline();
+    });
+    row.addEventListener('click', () => {
+      state.detailReturnView = 'timeline';
+      state.timelineSavedTop = getTimelineScroll();
+      openList(task.listId, task.id);
+    });
+    box.appendChild(row);
+  });
+  el.timelineContent.appendChild(box);
+}
+
 function skipButtonHtml(cls, task, skipped) {
   const title = skipped ? 'Annulla il salto' : `Salta ${skipWord(task)} (non conta come fatto)`;
   return `<button type="button" class="skip-btn ${cls}" title="${title}" aria-label="${title}">${skipped ? '↩' : '⏭'}</button>`;
@@ -953,6 +1033,7 @@ function sortTasksBySchedule(tasks) {
  * Regular tasks just use the boolean field as-is.
  */
 function isDailyTaskEffectivelyCompleted(task) {
+  if (task.missed) return true; // scaduto: fuori dalle cose da fare (vedi archivio scaduti)
   // New recurrence system
   if (isRecurringTask(task)) return isRecurringCompletedForPeriod(task);
   // Legacy ogni_giorno
@@ -1273,7 +1354,7 @@ async function autoAdvanceOverdueTasks(listId, tasksArray, skipRender = false) {
 
     // ── Auto-advance toward present (never forward) ─────────────────
     // Skip completed tasks and daily legacy tasks.
-    if (!task.plannedPeriod || task.plannedPeriod === 'ogni_giorno' || task.completed) return;
+    if (!task.plannedPeriod || task.plannedPeriod === 'ogni_giorno' || task.completed || task.missed) return;
 
     const current = getPeriod(task.plannedPeriod);
     if (!current) return; // periodo eliminato o sconosciuto
@@ -1414,6 +1495,7 @@ const el = {
   btnSaveDetail:        document.getElementById('btn-save-detail'),
   btnComplete:          document.getElementById('btn-complete-task'),
   btnSkip:              document.getElementById('btn-skip-task'),
+  btnMiss:              document.getElementById('btn-miss-task'),
   btnDeleteTask:        document.getElementById('btn-delete-task'),
   overlay:              document.getElementById('overlay'),
   modalBackdrop:        document.getElementById('modal-backdrop'),
@@ -2695,7 +2777,7 @@ function renderHomeCardTasks(listId, tasks) {
   container.innerHTML = '';
 
   // Filter to incomplete tasks only
-  const incomplete = tasks.filter(t => !t.completed);
+  const incomplete = tasks.filter(t => !t.completed && !t.missed);
 
   // Tasks with a planned period, sorted by period then deadline
   const withPeriod = sortTasksBySchedule(incomplete.filter(t => t.plannedPeriod));
@@ -2871,6 +2953,7 @@ async function renderTimeline() {
     el.timelineContent.innerHTML =
       '<div class="empty-state"><div class="empty-state-icon">✓</div>' +
       '<div class="empty-state-text">Nessun task da mostrare.</div></div>';
+    appendMissedArchive(allTasks);
     return;
   }
 
@@ -2950,6 +3033,7 @@ async function renderTimeline() {
           </div>
         </div>
         ${canSkipTask(task) && !isEffectivelyDone ? skipButtonHtml('tl-skip-btn', task, isSkipped) : ''}
+        ${canMissTask(task) ? missButtonHtml('tl-miss-btn') : ''}
         ${tlNextKey && !isSkipped ? `<button class="tl-postpone-btn" title="${postponeTitle(tlNextPeriod)}">»</button>` : ''}
       `;
       if (isSkipped) row.querySelector('.tl-name')?.insertAdjacentHTML('afterend', '<span class="skipped-badge">⏭ saltato</span>');
@@ -3007,6 +3091,12 @@ async function renderTimeline() {
         }
       }
 
+      const tlMissBtn = row.querySelector('.tl-miss-btn');
+      if (tlMissBtn) tlMissBtn.addEventListener('click', async e => {
+        e.stopPropagation();
+        await setTaskMissed(task.listId, task, true);
+        renderTimeline();
+      });
       const tlSkipBtn = row.querySelector('.tl-skip-btn');
       if (tlSkipBtn) tlSkipBtn.addEventListener('click', async e => {
         e.stopPropagation();
@@ -3043,6 +3133,7 @@ async function renderTimeline() {
     el.timelineContent.appendChild(section);
   });
 
+  appendMissedArchive(allTasks);
   setTimelineScroll(scrollPos);
 }
 
@@ -3197,8 +3288,9 @@ function renderTaskList() {
   // Split: incomplete first (manual order), done at the bottom.
   // For daily tasks "done" means completed today.
   let incomplete = state.tasks.filter(t => !isDailyTaskEffectivelyCompleted(t));
-  const skippedTasks = state.tasks.filter(t => isDailyTaskEffectivelyCompleted(t) && isSkippedOnly(t));
-  const completed  = state.tasks.filter(t =>  isDailyTaskEffectivelyCompleted(t) && !isSkippedOnly(t));
+  const skippedTasks = state.tasks.filter(t => !t.missed && isDailyTaskEffectivelyCompleted(t) && isSkippedOnly(t));
+  const missedTasks = state.tasks.filter(t => t.missed);
+  const completed  = state.tasks.filter(t =>  isDailyTaskEffectivelyCompleted(t) && !isSkippedOnly(t) && !t.missed);
 
   // Apply sorting based on current sort mode
   const sortMode = getCurrentSortMode();
@@ -3211,7 +3303,7 @@ function renderTaskList() {
     incomplete = [...incomplete].sort((a, b) => (b.order ?? 0) - (a.order ?? 0));
   }
 
-  function appendTaskRow(task, isDone, isSkipped = false) {
+  function appendTaskRow(task, isDone, isSkipped = false, isMissed = false) {
     const period       = (!isDone && task.plannedPeriod) ? getPeriod(task.plannedPeriod) : null;
     const deadlinePast = isDeadlinePast(task.deadline);
 
@@ -3219,7 +3311,7 @@ function renderTaskList() {
     li.className = [
       'task-item',
       isDone       ? 'completed' : '',
-      isSkipped    ? 'skipped'   : '',
+      isSkipped || isMissed ? 'skipped' : '',
       task.overdue ? 'overdue'   : '',
     ].filter(Boolean).join(' ');
     li.dataset.id = task.id;
@@ -3229,17 +3321,29 @@ function renderTaskList() {
 
     li.innerHTML = `
       ${isDone || sortMode !== 'inserimento' ? '' : '<span class="task-drag-handle">⠿</span>'}
-      <span class="task-check ${isDone && !isSkipped ? 'checked' : ''}" data-action="check"></span>
+      <span class="task-check ${isDone && !isSkipped && !isMissed ? 'checked' : ''}" data-action="check"></span>
       <div class="task-body">
-        <span class="task-name">${escapeHtml(task.name)}</span>${isSkipped ? '<span class="skipped-badge">⏭ saltato</span>' : ''}
+        <span class="task-name">${escapeHtml(task.name)}</span>${isSkipped ? '<span class="skipped-badge">⏭ saltato</span>' : ''}${isMissed ? `<span class="skipped-badge">⌛ scaduto${task.missedDate ? ' il ' + formatDeadline(task.missedDate) : ''}</span>` : ''}
         ${buildTaskMetaHtml(task, period, deadlinePast, isDone)}
         ${!isDone && task.milestones && task.milestones.length > 0 ? buildTaskMilestonesHtml(task) : ''}
       </div>
       ${task.notes && !isDone ? '<span class="task-has-notes" title="Ha note"></span>' : ''}
       ${canSkipTask(task) && (!isDone || isSkipped) ? skipButtonHtml('task-skip-btn', task, isSkipped) : ''}
+      ${canMissTask(task) ? missButtonHtml('task-miss-btn') : ''}
+      ${isMissed ? '<button type="button" class="skip-btn task-miss-restore" title="Ripristina tra le cose da fare" aria-label="Ripristina">↩</button>' : ''}
       ${nextKey ? `<button class="task-postpone-btn" title="${postponeTitle(getPeriod(nextKey))}">»</button>` : ''}
     `;
 
+    const missBtn = li.querySelector('.task-miss-btn');
+    if (missBtn) missBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      setTaskMissed(state.activeListId, task, true).then(renderTaskList);
+    });
+    const missRestore = li.querySelector('.task-miss-restore');
+    if (missRestore) missRestore.addEventListener('click', e => {
+      e.stopPropagation();
+      setTaskMissed(state.activeListId, task, false).then(renderTaskList);
+    });
     const skipBtn = li.querySelector('.task-skip-btn');
     if (skipBtn) skipBtn.addEventListener('click', e => {
       e.stopPropagation();
@@ -3249,6 +3353,7 @@ function renderTaskList() {
     li.querySelector('[data-action="check"]').addEventListener('click', e => {
       e.stopPropagation();
       if (isSkipped) { setTaskSkipped(state.activeListId, task, todayIsoNow(), false); return; }
+      if (isMissed) { setTaskMissed(state.activeListId, task, false).then(renderTaskList); return; }
       updateTask(task.id, buildCompleteUpdate(task, !isDailyTaskEffectivelyCompleted(task)));
     });
     if (nextKey) {
@@ -3289,6 +3394,14 @@ function renderTaskList() {
     divider.innerHTML = `<span class="task-completed-divider-label">Saltati (${skippedTasks.length})</span>`;
     el.taskList.appendChild(divider);
     skippedTasks.forEach(task => appendTaskRow(task, true, true));
+  }
+
+  if (missedTasks.length > 0) {
+    const divider = document.createElement('li');
+    divider.className = 'task-completed-divider';
+    divider.innerHTML = `<span class="task-completed-divider-label">⌛ Scaduti (${missedTasks.length})</span>`;
+    el.taskList.appendChild(divider);
+    missedTasks.forEach(task => appendTaskRow(task, true, false, true));
   }
 
   if (completed.length > 0) {
@@ -3527,7 +3640,15 @@ function saveRecurrence() {
 // ============================================================
 
 /** Pulsante "Salta oggi" della scheda task: solo per task ricorrenti non ancora fatti */
+function updateMissButton(task) {
+  if (!el.btnMiss) return;
+  const show = task.missed || canMissTask(task);
+  el.btnMiss.classList.toggle('hidden', !show);
+  if (show) el.btnMiss.textContent = task.missed ? '↩ Ripristina (non più scaduto)' : '⌛ Non fatto in tempo';
+}
+
 function updateSkipButton(task) {
+  updateMissButton(task);
   if (!el.btnSkip) return;
   const show = canSkipTask(task) && !isCompletedToday(task);
   el.btnSkip.classList.toggle('hidden', !show);
@@ -4215,6 +4336,15 @@ function bindEvents() {
     setTimeout(() => updateSkipButton(state.tasks.find(t => t.id === state.activeTaskId) || task), 300);
   });
 
+  if (el.btnMiss) el.btnMiss.addEventListener('click', async () => {
+    if (!state.activeTaskId) return;
+    const task = state.tasks.find(t => t.id === state.activeTaskId);
+    if (!task) return;
+    await setTaskMissed(state.activeListId, task, !task.missed);
+    updateSkipButton(task);
+    if (task.missed) closeDetailPanel();
+  });
+
   if (el.btnSkip) el.btnSkip.addEventListener('click', async () => {
     if (!state.activeTaskId) return;
     const task = state.tasks.find(t => t.id === state.activeTaskId);
@@ -4738,7 +4868,7 @@ function renderCalendar() {
 
   // Compute period ranges for all tasks once (relative to today)
   const taskRanges = calState.allTasks
-    .filter(t => !t.completed && t.plannedPeriod)
+    .filter(t => !t.completed && !t.missed && t.plannedPeriod)
     .map(t => {
       const range = getTaskPeriodRange(t);
       return range ? { task: t, start: range[0], end: range[1] } : null;
@@ -4747,7 +4877,7 @@ function renderCalendar() {
 
   // Deadline tasks: map iso date → tasks[]
   const deadlineMap = {};
-  calState.allTasks.filter(t => !t.completed && t.deadline).forEach(t => {
+  calState.allTasks.filter(t => !t.completed && !t.missed && t.deadline).forEach(t => {
     if (!deadlineMap[t.deadline]) deadlineMap[t.deadline] = [];
     deadlineMap[t.deadline].push(t);
   });
@@ -4919,6 +5049,12 @@ function renderCalDayPanel(iso, periodTasks, dlTasks) {
     if (sec) { el.calDayPanelContent.appendChild(sec); hasHabitToggle = true; }
   }
 
+  // Task segnati "non fatti / scaduti" in questo giorno (restano finché non vengono eliminati)
+  const missedHere = calState.allTasks.filter(t => t.missed && t.missedDate === iso);
+  if (missedHere.length > 0) {
+    el.calDayPanelContent.appendChild(buildCalPanelSection('⌛ Non fatti (scaduti)', missedHere, listNames, false));
+  }
+
   // Scheduling info ("Scadenze" / "In programma") only makes sense for
   // today and the future — a past day is done, so just show what happened.
   let periodOnly = [];
@@ -4935,7 +5071,7 @@ function renderCalDayPanel(iso, periodTasks, dlTasks) {
     }
   }
 
-  const nothingToShow = habitEntries.length === 0 && !hasHabitToggle
+  const nothingToShow = habitEntries.length === 0 && !hasHabitToggle && missedHere.length === 0
     && (isPast || (dlTasks.length === 0 && periodOnly.length === 0));
   if (nothingToShow) {
     el.calDayPanelContent.innerHTML = isPast
@@ -5225,7 +5361,7 @@ function renderSearchResults(rawQuery, target = el.searchResults) {
           <span class="search-row-name">${escapeHtml(task.name)}</span>
           <div class="search-row-meta">
             <span class="tl-list-tag">${escapeHtml(listNames[task.listId] || '–')}</span>
-            <span class="search-row-pill ${isDone ? 'pill-done' : 'pill-active'}">${isDone ? 'Completato' : 'In corso'}</span>
+            <span class="search-row-pill ${isDone ? 'pill-done' : 'pill-active'}">${isDone ? 'Completato' : task.missed ? 'Scaduto' : 'In corso'}</span>
           </div>
         </div>
       `;
