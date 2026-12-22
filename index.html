@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Todo List</title>
+  <meta name="description" content="Todo List: liste, agenda e calendario per organizzare i tuoi task, con ricorrenze e abitudini." />
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.png" type="image/png">
   <link rel="apple-touch-icon" href="icon.png">
@@ -20,7 +21,7 @@
   <!-- ======================================================
        SIDEBAR — list navigation
   ====================================================== -->
-<aside id="sidebar">
+<aside id="sidebar" aria-label="Navigazione principale">
   <div id="sidebar-header">
     <span class="logo">✦ Todo</span>
     <div id="sidebar-new-btn-wrap">
@@ -28,16 +29,15 @@
     </div>
   </div>
   <div id="sidebar-buttons">
-    <div id="sidebar-task-search-wrap">
-      <input id="sidebar-task-search" type="text" placeholder="Cerca un task…" autocomplete="off" title="Cerca un task (Ctrl+K)" />
+    <div id="sidebar-task-search-wrap" role="search">
+      <input id="sidebar-task-search" type="text" aria-label="Cerca un task" placeholder="Cerca un task…  (Ctrl+K)" autocomplete="off" title="Cerca un task (Ctrl+K)" aria-controls="sidebar-search-results" />
     </div>
-    <button id="btn-home" title="Tutte le liste">⊞ Tutte le liste</button>
-    <button id="btn-timeline" title="Vista agenda">≋ Agenda</button>
-    <button id="btn-calendar" title="Calendario">◫ Calendario</button>
-    <button id="btn-manage-periods" title="Gestisci periodi personalizzati">◈ Periodi</button>
+    <button id="btn-timeline" title="Agenda: cosa devo fare, giorno per giorno">≋ Agenda</button>
+    <button id="btn-calendar" title="Calendario e storico">◫ Calendario</button>
+    <button id="btn-home" title="Tutte le liste">⊞ Liste</button>
   </div>
   <div id="lists-nav-label">Le tue liste</div>
-  <ul id="lists-nav" role="list"></ul>
+  <ul id="lists-nav" role="list" aria-labelledby="lists-nav-label"></ul>
   <div id="sidebar-footer">
     <button id="btn-login" title="Accedi con Google">Accedi</button>
     <div id="account" class="hidden">
@@ -68,13 +68,16 @@
     <section id="homepage" class="hidden">
       <header id="home-header">
         <h1>Le mie liste</h1>
+        <div class="home-header-actions">
+        <button id="btn-periods-home" class="tl-periods-btn" title="Crea e modifica i tuoi periodi">◈ Periodi</button>
         <button id="btn-new-list-home" title="Crea una nuova lista">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="15" y2="18"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/></svg>
           Nuova lista
         </button>
+        </div>
       </header>
       <div id="home-search-wrap">
-        <input id="home-search" type="text" placeholder="Cerca lista…" autocomplete="off" />
+        <input id="home-search" type="text" aria-label="Cerca lista" placeholder="Cerca lista…" autocomplete="off" />
       </div>
       <div id="home-cards"></div>
     </section>
@@ -83,23 +86,23 @@
     <section id="list-view" class="hidden">
       <header id="list-header">
         <div id="list-title-row">
-          <input id="list-title-input" type="text" placeholder="Nome lista…" autocomplete="off" />
-          <select id="list-sort-select" title="Ordine di visualizzazione">
+          <input id="list-title-input" type="text" aria-label="Nome lista" placeholder="Nome lista…" autocomplete="off" />
+          <select id="list-sort-select" aria-label="Ordine di visualizzazione" title="Ordine di visualizzazione">
             <option value="inserimento">↕ Inserimento</option>
             <option value="urgenza">⚡ Urgenza</option>
             <option value="nome">🔤 Nome</option>
           </select>
-          <button id="btn-star" title="Segna come preferita">☆</button>
-          <button id="btn-list-settings" title="Impostazioni lista">⚙</button>
-          <button id="btn-delete-list" title="Elimina lista">🗑</button>
+          <button id="btn-star" title="Segna come preferita" aria-label="Segna come preferita">☆</button>
+          <button id="btn-list-settings" title="Impostazioni lista" aria-label="Impostazioni lista">⚙</button>
+          <button id="btn-delete-list" title="Elimina lista" aria-label="Elimina lista">🗑</button>
         </div>
         <div id="add-task-row">
-          <input id="task-input" type="text" placeholder="Aggiungi un task e premi Invio…" autocomplete="off" />
+          <input id="task-input" type="text" aria-label="Nuovo task" placeholder="Aggiungi un task e premi Invio…" autocomplete="off" />
           <div id="add-task-meta">
-            <select id="task-period-quick" title="Quando penso di farlo"></select>
-            <input id="task-deadline-quick" type="date" title="Data di inizio" />
-            <button id="btn-clear-deadline-quick" class="btn-clear-dl-quick" title="Rimuovi scadenza">✕</button>
-            <button id="btn-quick-recurrence" class="btn-quick-recurrence" title="Imposta ricorrenza">↻</button>
+            <select id="task-period-quick" aria-label="Quando penso di farlo" title="Quando penso di farlo"></select>
+            <input id="task-deadline-quick" type="date" aria-label="Data di inizio" title="Data di inizio" />
+            <button id="btn-clear-deadline-quick" class="btn-clear-dl-quick" title="Rimuovi scadenza" aria-label="Rimuovi scadenza">✕</button>
+            <button id="btn-quick-recurrence" class="btn-quick-recurrence" title="Imposta ricorrenza" aria-label="Imposta ricorrenza">↻</button>
           </div>
           <button id="btn-add-task" title="Aggiungi task" aria-label="Aggiungi task">+</button>
           <!-- Quick-recurrence popover — anchored to this row -->
@@ -197,14 +200,15 @@
       <header id="timeline-header">
         <h1>Agenda</h1>
         <div class="timeline-header-right">
-          <button id="btn-timeline-quick-add" title="Aggiungi task urgente">
+          <button id="btn-manage-periods" class="tl-periods-btn" title="Crea e modifica i tuoi periodi (es. Anno scolastico, Estate)">◈ Periodi</button>
+          <button id="btn-timeline-quick-add" title="Aggiungi task urgente" aria-label="Aggiungi task urgente">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="var(--blue)" aria-hidden="true">
               <path d="M13 2 4 14h6l-1 8 9-12h-6z"/>
             </svg>
           </button>
-          <button id="btn-timeline-new-task" title="Nuovo task (scheda completa)">+</button>
+          <button id="btn-timeline-new-task" title="Nuovo task (scheda completa)" aria-label="Nuovo task (scheda completa)">+</button>
           <div class="tl-frequent-wrap">
-            <button id="btn-timeline-frequent" title="Task frequenti">
+            <button id="btn-timeline-frequent" title="Task frequenti" aria-label="Task frequenti">
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="var(--blue)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="17 1 21 5 17 9"></polyline>
                 <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
@@ -216,25 +220,26 @@
               <div class="tl-frequent-title">Task frequenti</div>
               <ul id="tl-frequent-list"></ul>
               <div class="tl-frequent-add-row">
-                <input id="tl-frequent-input" type="text" placeholder="Nuovo task frequente…" autocomplete="off" />
-                <button id="btn-tl-frequent-add" title="Salva nella lista">＋</button>
+                <input id="tl-frequent-input" type="text" aria-label="Nuovo task frequente" placeholder="Nuovo task frequente…" autocomplete="off" />
+                <button id="btn-tl-frequent-add" title="Salva nella lista" aria-label="Salva nella lista">＋</button>
               </div>
             </div>
           </div>
           <label class="toggle-completed-label">
             <input type="checkbox" id="toggle-show-completed" />
-            Mostra completati
+            Completati e saltati
           </label>
         </div>
       </header>
       <!-- Quick-add bar (hidden by default) -->
       <div id="timeline-quick-add-bar" class="hidden">
-        <input id="tl-task-input" type="text" placeholder="Nome task urgente…" autocomplete="off" />
+        <input id="tl-task-input" type="text" aria-label="Nome task urgente" placeholder="Nome task urgente…" autocomplete="off" />
         <select id="tl-task-list-sel" title="Lista"></select>
         <select id="tl-task-period-sel" title="Periodo"></select>
-        <button id="btn-tl-add" title="Aggiungi">+</button>
-        <button id="btn-tl-cancel" title="Annulla">✕</button>
+        <button id="btn-tl-add" title="Aggiungi" aria-label="Aggiungi">+</button>
+        <button id="btn-tl-cancel" title="Annulla" aria-label="Annulla">✕</button>
       </div>
+      <div id="timeline-today" class="hidden" aria-live="polite"></div>
       <div id="timeline-content"></div>
     </section>
 
@@ -244,9 +249,9 @@
       <!-- Sticky top bar with month nav -->
       <header id="calendar-header">
         <div id="cal-nav">
-          <button id="cal-btn-prev" title="Mese precedente">&#8592;</button>
-          <span id="cal-month-label">—</span>
-          <button id="cal-btn-next" title="Mese successivo">&#8594;</button>
+          <button id="cal-btn-prev" title="Mese precedente" aria-label="Mese precedente">&#8592;</button>
+          <span id="cal-month-label" aria-live="polite">—</span>
+          <button id="cal-btn-next" title="Mese successivo" aria-label="Mese successivo">&#8594;</button>
         </div>
         <button id="cal-btn-today">Oggi</button>
       </header>
@@ -270,7 +275,7 @@
 
     </section>
 
-    <div id="loading">Caricamento…</div>
+    <div id="loading" role="status" aria-live="polite">Caricamento…</div>
   </main>
 
   <!-- ======================================================
@@ -279,8 +284,8 @@
   <aside id="detail-panel" class="hidden" role="complementary" aria-label="Dettagli task">
     <div id="detail-inner">
 
-      <button id="btn-close-detail">✕</button>
-      <input id="detail-task-title" type="text" placeholder="Titolo task…" autocomplete="off" />
+      <button id="btn-close-detail" aria-label="Chiudi dettagli">✕</button>
+      <input id="detail-task-title" type="text" aria-label="Titolo task" placeholder="Titolo task…" autocomplete="off" />
 
       <!-- OVERDUE WARNING — shown when task was auto-advanced -->
       <div id="detail-overdue-bar" class="hidden"></div>
@@ -311,7 +316,7 @@
           <label for="detail-deadline">Data di inizio</label>
           <div class="deadline-input-row">
             <input id="detail-deadline" type="date" />
-            <button id="btn-clear-deadline" title="Rimuovi data di inizio">✕</button>
+            <button id="btn-clear-deadline" title="Rimuovi data di inizio" aria-label="Rimuovi data di inizio">✕</button>
           </div>
           <span id="detail-deadline-status" class="deadline-status"></span>
         </div>
@@ -460,6 +465,10 @@
           <span id="habit-cal-month-label">—</span>
           <button type="button" id="habit-cal-next" title="Mese successivo">&#8594;</button>
         </div>
+        <div class="habit-mode" role="group" aria-label="Cosa fa il tocco su un giorno">
+          <button type="button" class="habit-mode-btn active" data-mode="done">✓ Fatto</button>
+          <button type="button" class="habit-mode-btn" data-mode="skip">⏭ Salta</button>
+        </div>
         <div class="habit-cal-grid" id="habit-cal-grid"></div>
         <span class="habit-cal-hint">Tocca un giorno per segnarlo fatto/non fatto</span>
       </div>
@@ -478,8 +487,8 @@
         </div>
         <div id="detail-milestones"></div>
         <div class="add-milestone-row">
-          <input id="add-milestone-input" type="text" placeholder="Nuova tappa…" autocomplete="off" />
-          <button id="btn-add-milestone" title="Aggiungi tappa">+</button>
+          <input id="add-milestone-input" type="text" aria-label="Nuova tappa" placeholder="Nuova tappa…" autocomplete="off" />
+          <button id="btn-add-milestone" title="Aggiungi tappa" aria-label="Aggiungi tappa">+</button>
         </div>
       </div>
 
@@ -492,6 +501,7 @@
       <div id="detail-actions">
         <button id="btn-save-detail">Salva</button>
         <button id="btn-complete-task">Segna completo</button>
+        <button id="btn-skip-task" class="hidden" title="Per oggi non è da fare: non conta come fatto e non si perde nello storico">⏭ Salta oggi</button>
         <button id="btn-delete-task" class="danger">Elimina task</button>
       </div>
 
@@ -500,13 +510,17 @@
 
   <div id="overlay" class="hidden"></div>
 
+  <!-- Risultati ricerca rapida (si aprono accanto alla barra di ricerca, niente modale) -->
+  <div id="sidebar-search-results" class="hidden" role="listbox" aria-label="Risultati della ricerca"></div>
+
+
   <!-- ======================================================
        MODAL — new list
   ====================================================== -->
   <div id="modal-backdrop" class="hidden">
-    <div id="modal">
-      <h3>Nuova lista</h3>
-      <input id="modal-list-name" type="text" placeholder="Nome lista…" autocomplete="off" />
+    <div id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <h3 id="modal-title">Nuova lista</h3>
+      <input id="modal-list-name" type="text" aria-label="Nome lista" placeholder="Nome lista…" autocomplete="off" />
       <div id="modal-actions">
         <button id="btn-modal-cancel">Annulla</button>
         <button id="btn-modal-create">Crea</button>
@@ -516,10 +530,10 @@
 
   <!-- LIST SETTINGS MODAL -->
   <div id="list-settings-backdrop" class="hidden">
-    <div id="list-settings-modal">
+    <div id="list-settings-modal" role="dialog" aria-modal="true" aria-labelledby="lsm-title">
       <div class="lsm-header">
-        <h3>Impostazioni lista</h3>
-        <button id="btn-lsm-close">✕</button>
+        <h3 id="lsm-title">Impostazioni lista</h3>
+        <button id="btn-lsm-close" aria-label="Chiudi">✕</button>
       </div>
 
       <div class="lsm-field">
@@ -536,8 +550,8 @@
         <label>Tappe predefinite per i nuovi task</label>
         <div id="lsm-milestones-list" class="lsm-milestones"></div>
         <div class="lsm-add-ms-row">
-          <input id="lsm-ms-input" type="text" placeholder="Nuova tappa predefinita…" autocomplete="off" />
-          <button id="btn-lsm-add-ms">+</button>
+          <input id="lsm-ms-input" type="text" aria-label="Nuova tappa predefinita" placeholder="Nuova tappa predefinita…" autocomplete="off" />
+          <button id="btn-lsm-add-ms" aria-label="Aggiungi tappa predefinita">+</button>
         </div>
         <p class="lsm-hint">I nuovi task in questa lista partiranno con queste tappe già impostate.</p>
       </div>
@@ -551,12 +565,12 @@
 
   <!-- CUSTOM PERIODS MODAL -->
   <div id="custom-periods-backdrop" class="hidden">
-    <div id="custom-periods-modal">
+    <div id="custom-periods-modal" role="dialog" aria-modal="true" aria-labelledby="cpm-title">
       <div class="cpm-inner">
 
         <div class="cpm-header">
-          <h3>I miei periodi</h3>
-          <button id="btn-cpm-close">✕</button>
+          <h3 id="cpm-title">I miei periodi</h3>
+          <button id="btn-cpm-close" aria-label="Chiudi">✕</button>
         </div>
 
         <p class="cpm-hint">
@@ -571,7 +585,7 @@
 
         <div class="cpm-add-form">
           <div class="cpm-form-title">Nuovo periodo</div>
-          <input id="cpm-name" type="text" placeholder="Es. Anno scolastico 2025/26…" autocomplete="off" />
+          <input id="cpm-name" type="text" aria-label="Nome periodo" placeholder="Es. Anno scolastico 2025/26…" autocomplete="off" />
 
           <div class="cpm-type-row">
             <label class="cpm-type-option">
@@ -644,13 +658,13 @@
        cronologia dei completamenti (passato)
   ====================================================== -->
   <div id="search-backdrop" class="hidden">
-    <div id="search-modal">
+    <div id="search-modal" role="dialog" aria-modal="true" aria-label="Cerca task">
       <div class="search-modal-header">
         <div class="search-input-wrap">
-          <span class="search-input-icon">🔍</span>
-          <input id="search-input" type="text" placeholder="Cerca un task, passato o presente…" autocomplete="off" />
+          <span class="search-input-icon" aria-hidden="true">🔍</span>
+          <input id="search-input" type="text" aria-label="Cerca un task" placeholder="Cerca un task, passato o presente…" autocomplete="off" />
         </div>
-        <button id="btn-search-close" title="Chiudi">✕</button>
+        <button id="btn-search-close" title="Chiudi" aria-label="Chiudi">✕</button>
       </div>
       <div id="search-results">
         <p class="search-hint">Digita per cercare tra i tuoi task, passati e presenti.</p>

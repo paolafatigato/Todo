@@ -5300,3 +5300,308 @@ select:focus-visible,
 .postpone-option:hover:not(:disabled) { background: var(--bg); }
 .postpone-option.current { color: var(--text-muted); cursor: default; font-weight: 700; }
 
+
+/* ============================================================
+   RIFINITURE UX/UI (strato finale, non modifica la logica)
+   - contrasto testo secondario (WCAG AA)
+   - focus visibile su tutti i campi
+   - rispetto di "riduci animazioni"
+   - ingresso morbido di modali e pannelli
+   - touch target e lettura migliori
+   ============================================================ */
+:root {
+  --text-muted: #5b6499;           /* era #7a83b8: contrasto ~3.4 → ~5.6 */
+  --focus-ring: 0 0 0 3px rgba(53,72,192,0.22);
+}
+
+html { -webkit-text-size-adjust: 100%; text-rendering: optimizeLegibility; }
+body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+button { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+::selection { background: var(--yellow); color: var(--text-primary); }
+
+/* Focus coerente anche per input, textarea e checkbox */
+input:focus-visible,
+textarea:focus-visible,
+[role="button"]:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+input[type="text"]:focus,
+input[type="date"]:focus,
+input[type="number"]:focus,
+select:focus,
+textarea:focus {
+  box-shadow: var(--focus-ring);
+}
+#sidebar input:focus-visible { outline-color: var(--yellow); box-shadow: none; }
+
+/* Titoli e nomi lunghi non rompono il layout */
+.task-name, .home-card h3, #list-title-input { overflow-wrap: anywhere; }
+h1, h2, h3 { text-wrap: balance; }
+
+/* Barre di scorrimento discrete */
+* { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb { background: var(--border); border-radius: 8px; }
+*::-webkit-scrollbar-thumb:hover { background: var(--light-blue); }
+
+/* Stato disabilitato chiaro */
+button:disabled, select:disabled, input:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Hover/press più reattivi sui pulsanti principali */
+#btn-add-task:active,
+#btn-sidebar-new-task:active,
+#btn-save-detail:active,
+#btn-modal-create:active { transform: scale(0.96); }
+
+/* Ingresso morbido di modali e pannello dettagli */
+@keyframes ux-pop { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes ux-fade { from { opacity: 0; } to { opacity: 1; } }
+#modal, #list-settings-modal, #custom-periods-modal, #search-modal {
+  animation: ux-pop 180ms var(--ease-out, ease-out);
+}
+#modal-backdrop, #list-settings-backdrop, #custom-periods-backdrop, #search-backdrop {
+  animation: ux-fade 150ms ease-out;
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+#loading { animation: ux-fade 300ms ease-out both; letter-spacing: 0.02em; }
+
+/* Touch: bersagli almeno 40px sui pulsanti icona (mobile) */
+@media (hover: none) and (pointer: coarse) {
+  #btn-star, #btn-list-settings, #btn-delete-list,
+  #btn-close-detail, #btn-lsm-close, #btn-cpm-close, #btn-search-close,
+  .btn-clear-dl-quick, .btn-quick-recurrence {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  /* evita lo zoom automatico di iOS al focus dei campi */
+  input, select, textarea { font-size: max(16px, 1em); }
+}
+
+/* Chi preferisce meno movimento */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .task-item:hover { transform: none; }
+}
+
+/* Stampa: solo contenuto */
+@media print {
+  #sidebar, .mobile-menu-fab, #detail-panel, #overlay { display: none !important; }
+  body { display: block; overflow: visible; }
+  html, body { height: auto; overflow: visible; }
+}
+
+/* ============================================================
+   PLANNER — Agenda in primo piano, ricerca rapida, fascia "Oggi"
+   ============================================================ */
+
+/* Agenda = voce principale della sidebar */
+#btn-timeline {
+  font-weight: 700;
+  font-size: 1.02rem;
+  padding: 12px 14px;
+  margin-bottom: 2px;
+}
+#btn-timeline:not(.active) { background: rgba(255,255,255,0.07); }
+#btn-calendar, #btn-home { padding: 10px 14px; }
+
+/* Pulsante "Periodi" (ora nelle intestazioni di Agenda e Liste) */
+.tl-periods-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--blue);
+  font-weight: 600;
+  font-size: 0.85rem;
+  white-space: nowrap;
+  transition: background var(--t), border-color var(--t), transform var(--t);
+}
+.tl-periods-btn:hover { background: var(--bg); border-color: var(--light-blue); }
+.home-header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+/* Ricerca rapida: pannello accanto alla barra, nessuna modale */
+#sidebar-search-results {
+  position: fixed;
+  z-index: 200;
+  max-height: min(70vh, 520px);
+  overflow-y: auto;
+  background: var(--surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+  padding: 8px;
+  animation: ux-pop 140ms var(--ease-out, ease-out);
+}
+#sidebar-search-results .search-row { cursor: pointer; }
+#sidebar-search-results .search-row:first-of-type:hover,
+#sidebar-search-results .search-row:hover { background: var(--bg); }
+#sidebar-search-results .search-hint { padding: 14px 12px; color: var(--text-muted); }
+
+/* Fascia "Oggi" */
+#timeline-today {
+  margin: 4px 40px 8px;
+  padding: 18px 22px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px 32px;
+  align-items: center;
+  justify-content: space-between;
+}
+.tt-main { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 28px; flex: 1 1 320px; }
+.tt-date { display: flex; flex-direction: column; line-height: 1.15; }
+.tt-weekday {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 1.5rem;
+  text-transform: capitalize;
+  color: var(--blue);
+}
+.tt-fulldate { color: var(--text-muted); font-size: 0.9rem; }
+.tt-progress { flex: 1 1 200px; min-width: 180px; }
+.tt-progress-text { font-size: 0.9rem; margin-bottom: 6px; }
+.tt-late { color: var(--dark-red); font-weight: 600; }
+.tt-progress-track { height: 8px; border-radius: 8px; background: var(--border); overflow: hidden; }
+.tt-progress-fill {
+  height: 100%;
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--blue), var(--pink));
+  transition: width 400ms var(--ease-out, ease-out);
+}
+.tt-week { display: flex; gap: 6px; }
+.tt-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  min-width: 46px;
+  padding: 6px 4px 4px;
+  border-radius: 10px;
+  color: var(--text-primary);
+  transition: background var(--t), transform var(--t);
+}
+.tt-day:hover { background: var(--bg); transform: translateY(-1px); }
+.tt-day.past { opacity: 0.55; }
+.tt-day-name { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); }
+.tt-day-num { font-weight: 700; font-size: 1.05rem; }
+.tt-day-count {
+  min-height: 16px; min-width: 16px; padding: 0 5px;
+  font-size: 0.7rem; font-weight: 700; line-height: 16px;
+  border-radius: 8px; color: #fff; background: var(--pink);
+}
+.tt-day-count:empty { background: transparent; }
+.tt-day.today { background: var(--blue); }
+.tt-day.today .tt-day-name, .tt-day.today .tt-day-num { color: #fff; }
+.tt-day.today .tt-day-count { background: var(--yellow); color: var(--blue); }
+
+@media (max-width: 1199px) { #timeline-today { margin-left: 28px; margin-right: 28px; } }
+@media (max-width: 700px) {
+  #timeline-today { margin: 4px 16px 8px; padding: 14px; }
+  .tt-week { width: 100%; justify-content: space-between; }
+  .tt-day { min-width: 0; flex: 1; }
+  .tl-periods-btn { padding: 8px 12px; }
+}
+
+/* ============================================================
+   SALTA — "per oggi non è da fare" (né fatto, né eliminato)
+   ============================================================ */
+.skip-btn {
+  flex-shrink: 0;
+  margin-left: 6px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.95rem;
+  line-height: 1;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1.5px solid transparent;
+  opacity: 0;
+  transition: opacity var(--t), background var(--t), color var(--t), border-color var(--t);
+}
+.task-item:hover .skip-btn,
+.timeline-task-row:hover .skip-btn,
+.cal-habit-toggle-row:hover .skip-btn,
+.skip-btn:focus-visible,
+.skipped .skip-btn { opacity: 1; }
+.skip-btn:hover { background: var(--bg); color: var(--blue); border-color: var(--border); }
+@media (hover: none) { .skip-btn { opacity: 0.75; } }
+
+/* Riga saltata: sbiadita, nome non barrato (non è "fatta") */
+.task-item.skipped, .timeline-task-row.skipped, .cal-panel-row.skipped { opacity: 0.6; }
+.task-item.skipped .task-name,
+.timeline-task-row.skipped .tl-name,
+.cal-panel-row.skipped .cal-panel-row-name { text-decoration: none; font-style: italic; }
+.task-item.skipped .task-check.checked { background: transparent; }
+.skipped-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-style: normal;
+  color: var(--text-muted);
+  border: 1px dashed var(--text-muted);
+  border-radius: 999px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.tt-skipped { color: var(--text-muted); font-weight: 600; }
+.cal-habit-future-dot {
+  width: 10px; height: 10px; border-radius: 50%;
+  border: 2px solid var(--light-blue); flex-shrink: 0; margin: 0 4px;
+}
+
+/* Scheda task: pulsante Salta */
+#btn-skip-task {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1.5px dashed var(--text-muted);
+  color: var(--text-primary);
+  background: transparent;
+  font-weight: 600;
+}
+#btn-skip-task:hover { background: var(--bg); border-color: var(--blue); color: var(--blue); }
+
+/* Mini-calendario abitudine: modalità Fatto / Salta + giorni saltati */
+.habit-mode {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  margin: 4px 0 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.habit-mode-btn {
+  padding: 5px 14px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  transition: background var(--t), color var(--t);
+}
+.habit-mode-btn.active { background: var(--blue); color: #fff; }
+.habit-cal-cell--skipped {
+  background: repeating-linear-gradient(45deg, transparent 0 4px, rgba(122,131,184,0.28) 4px 6px) !important;
+  color: var(--text-muted) !important;
+  border: 1px dashed var(--text-muted) !important;
+}

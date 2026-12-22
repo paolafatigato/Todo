@@ -64,7 +64,7 @@ let unsubscribeCustomPeriods = null;
 let frequentTasks = [];           // [{key, name}] — task salvati per riuso rapido, non ricorrenze fisse
 
 // ─── HABIT TRACKER PANEL — stato del mini-calendario nella scheda task ──
-let habitPanelState = { taskId: null, listId: null, entries: [], year: 0, month: 0 };
+let habitPanelState = { taskId: null, listId: null, entries: [], year: 0, month: 0, mode: 'done' };
 
 /**
  * Convert a raw Firestore custom-period record into a live period object
@@ -530,6 +530,7 @@ function getRecurrencePeriodStart(rec) {
  * Whether the recurring task has already been completed during its current period.
  */
 function isRecurringCompletedForPeriod(task) {
+  if (isSkippedNow(task)) return true; // saltato: non è da fare (ma non è "fatto", vedi isSkippedOnly)
   if (!task.completed || !task.lastCompletedDate) return false;
   const rec = task.recurrence;
   const today = new Date();
@@ -621,6 +622,60 @@ function getRecurrenceLabel(rec) {
   return '';
 }
 
+// ─── SALTA (task ricorrenti) ──────────────────────────────────
+// "Salta" = per quel giorno il task non è da fare, ma non è nemmeno "fatto":
+// non conta nelle statistiche, non rompe lo streak, non si perde la storia.
+// Le date saltate stanno nel campo task.skippedDates (['YYYY-MM-DD', …]).
+
+function canSkipTask(task) {
+  return isRecurringTask(task) || task.plannedPeriod === 'ogni_giorno';
+}
+
+function isPerDayRecurrence(rec) {
+  return !rec || rec.type === 'daily' || (rec.type === 'custom' && !rec.subType);
+}
+
+function todayIsoNow() {
+  const t = new Date();
+  return toIso(t.getFullYear(), t.getMonth() + 1, t.getDate());
+}
+
+/** "oggi" per le ricorrenze giornaliere, "questa volta" per settimanali/mensili/annuali */
+function skipWord(task) {
+  return isPerDayRecurrence(task.recurrence) ? 'oggi' : 'questa volta';
+}
+
+/** Il task è saltato adesso? (giornaliero: oggi; altri tipi: nel periodo corrente) */
+function isSkippedNow(task) {
+  const sk = task.skippedDates;
+  if (!sk || sk.length === 0 || !canSkipTask(task)) return false;
+  const todayIso = todayIsoNow();
+  if (!isRecurringTask(task) || isPerDayRecurrence(task.recurrence)) return sk.includes(todayIso);
+  const ps = getRecurrencePeriodStart(task.recurrence);
+  return sk.some(d => d <= todayIso && (!ps || d >= ps));
+}
+
+/** Saltato e non fatto: è il caso da mostrare come "saltato" */
+function isSkippedOnly(task) {
+  return isSkippedNow(task) && !isCompletedToday(task);
+}
+
+/** Aggiunge/toglie un giorno saltato (iso) a un task. Aggiorna anche l'oggetto locale. */
+async function setTaskSkipped(listId, task, iso, skipped) {
+  const FV = firebase.firestore.FieldValue;
+  await tasksRef(listId).doc(task.id).update({
+    skippedDates: skipped ? FV.arrayUnion(iso) : FV.arrayRemove(iso),
+  });
+  const set = new Set(task.skippedDates || []);
+  if (skipped) set.add(iso); else set.delete(iso);
+  task.skippedDates = [...set].sort();
+}
+
+function skipButtonHtml(cls, task, skipped) {
+  const title = skipped ? 'Annulla il salto' : `Salta ${skipWord(task)} (non conta come fatto)`;
+  return `<button type="button" class="skip-btn ${cls}" title="${title}" aria-label="${title}">${skipped ? '↩' : '⏭'}</button>`;
+}
+
 // ─── HABIT TRACKER — statistiche (giorni, streak, % successo) ─
 // Usa il log storico dei completamenti (completions), indipendente
 // dallo stato "live" del task, così funziona anche nel passato.
@@ -709,6 +764,12 @@ function computeHabitStreak(task, entries) {
     const [y, m, d] = e.date.split('-').map(Number);
     doneKeys.add(habitPeriodKeyForDate(rec, new Date(y, m - 1, d)));
   });
+  // I giorni saltati sono neutri: non allungano lo streak, ma nemmeno lo spezzano
+  const skipKeys = new Set();
+  (task.skippedDates || []).forEach(iso => {
+    const [y, m, d] = iso.split('-').map(Number);
+    skipKeys.add(habitPeriodKeyForDate(rec, new Date(y, m - 1, d)));
+  });
 
   let cursor = new Date(today);
   if (!doneKeys.has(habitPeriodKeyForDate(rec, cursor))) {
@@ -717,8 +778,10 @@ function computeHabitStreak(task, entries) {
 
   let streak = 0;
   let guard = 0;
-  while (doneKeys.has(habitPeriodKeyForDate(rec, cursor)) && guard < 5000) {
-    streak++;
+  while (guard < 5000) {
+    const k = habitPeriodKeyForDate(rec, cursor);
+    if (doneKeys.has(k)) streak++;
+    else if (!skipKeys.has(k)) break;
     cursor = habitStepBackPeriod(rec, cursor);
     guard++;
   }
@@ -747,6 +810,10 @@ async function toggleHabitDay(task, iso, listId) {
   const newDone = !wasDone;
 
   await logTaskCompletion(listId, task, newDone, iso);
+
+  if (newDone && (task.skippedDates || []).includes(iso)) {
+    try { await setTaskSkipped(listId, task, iso, false); } catch (e) { console.warn('rimozione salto fallita', e); }
+  }
 
   if (isRecurringTask(task)) {
     const periodStart = getRecurrencePeriodStart(task.recurrence);
@@ -890,6 +957,7 @@ function isDailyTaskEffectivelyCompleted(task) {
   if (isRecurringTask(task)) return isRecurringCompletedForPeriod(task);
   // Legacy ogni_giorno
   if (task.plannedPeriod !== 'ogni_giorno') return task.completed;
+  if (isSkippedNow(task)) return true;
   const today = new Date();
   const todayIso = toIso(today.getFullYear(), today.getMonth() + 1, today.getDate());
   return !!task.completed && task.lastCompletedDate === todayIso;
@@ -901,6 +969,9 @@ function isDailyTaskEffectivelyCompleted(task) {
  */
 function buildCompleteUpdate(task, newCompleted) {
   const data = { completed: newCompleted };
+  if (newCompleted && isSkippedNow(task)) {
+    data.skippedDates = firebase.firestore.FieldValue.arrayRemove(todayIsoNow());
+  }
   if (newCompleted) {
     data.completedAt = firebase.firestore.FieldValue.serverTimestamp();
   } else {
@@ -937,7 +1008,7 @@ function isCompletedToday(task) {
   const today = new Date();
   const todayIso = toIso(today.getFullYear(), today.getMonth() + 1, today.getDate());
 
-  if (task.plannedPeriod === 'ogni_giorno') return isDailyTaskEffectivelyCompleted(task);
+  if (task.plannedPeriod === 'ogni_giorno') return isDailyTaskEffectivelyCompleted(task) && !!task.completed;
   if (!task.completed) return false;
   if (!task.completedAt) return false;
 
@@ -1342,6 +1413,7 @@ const el = {
   btnCloseDetail:       document.getElementById('btn-close-detail'),
   btnSaveDetail:        document.getElementById('btn-save-detail'),
   btnComplete:          document.getElementById('btn-complete-task'),
+  btnSkip:              document.getElementById('btn-skip-task'),
   btnDeleteTask:        document.getElementById('btn-delete-task'),
   overlay:              document.getElementById('overlay'),
   modalBackdrop:        document.getElementById('modal-backdrop'),
@@ -2361,8 +2433,7 @@ function listenLists() {
     if (!el.loading.classList.contains('hidden')) {
       el.loading.classList.add('hidden');
       migrateLegacyDailyTasks().catch(err => console.warn('migrazione ogni_giorno fallita', err));
-      const starred = state.lists.find(l => l.starred);
-      if (starred) openList(starred.id); else showTimeline();
+      showTimeline(); // l'Agenda è la vista di partenza
     }
   });
 }
@@ -2673,6 +2744,63 @@ const timelineScrollers = () =>
 const getTimelineScroll = () => timelineScrollers().map(s => s.scrollTop);
 const setTimelineScroll = tops => timelineScrollers().forEach((s, i) => { s.scrollTop = tops[i]; });
 
+/**
+ * Fascia "Oggi" in cima all'Agenda: data, avanzamento della giornata e
+ * striscia dei 7 giorni della settimana (con quanti task hanno inizio ogni giorno).
+ * Un tocco su un giorno apre il Calendario su quella data.
+ */
+function renderTodayStrip(allTasks) {
+  const box = document.getElementById('timeline-today');
+  if (!box) return;
+  const now = new Date();
+  const todayIso = toIso(now.getFullYear(), now.getMonth() + 1, now.getDate());
+
+  // Avanzamento di oggi: task pianificati per oggi / ogni giorno
+  const todays = allTasks.filter(t => {
+    const k = effectivePeriodKey(t);
+    return k === 'oggi' || k === 'ogni_giorno';
+  });
+  const done  = todays.filter(t => isCompletedToday(t)).length;
+  const total = todays.filter(t => !isDailyTaskEffectivelyCompleted(t) || isCompletedToday(t)).length;
+  const pct   = total ? Math.round(done / total * 100) : 0;
+  const late  = allTasks.filter(t => t.overdue && !isDailyTaskEffectivelyCompleted(t)).length;
+  const skippedCount = allTasks.filter(t => isSkippedOnly(t)).length;
+
+  const dayNames = ['domenica','lunedì','martedì','mercoledì','giovedì','venerdì','sabato'];
+  const monday = addDays(now, -((now.getDay() + 6) % 7));
+  const cells = [];
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(monday, i);
+    const iso = toIso(d.getFullYear(), d.getMonth() + 1, d.getDate());
+    const n = allTasks.filter(t => t.deadline === iso && !isDailyTaskEffectivelyCompleted(t)).length;
+    cells.push(`<button type="button" class="tt-day${iso === todayIso ? ' today' : ''}${iso < todayIso ? ' past' : ''}" data-iso="${iso}" title="${n} task con inizio il ${d.getDate()}/${d.getMonth() + 1} · apri nel calendario">
+      <span class="tt-day-name">${IT_DAYS_SHORT[i]}</span>
+      <span class="tt-day-num">${d.getDate()}</span>
+      <span class="tt-day-count">${n ? n : ''}</span>
+    </button>`);
+  }
+
+  box.innerHTML = `
+    <div class="tt-main">
+      <div class="tt-date">
+        <span class="tt-weekday">${dayNames[now.getDay()]}</span>
+        <span class="tt-fulldate">${now.getDate()} ${IT_MONTHS[now.getMonth()].toLowerCase()} ${now.getFullYear()}</span>
+      </div>
+      <div class="tt-progress">
+        <div class="tt-progress-text">
+          ${total ? `<strong>${done}</strong> di <strong>${total}</strong> fatti oggi` : 'Nessun task per oggi'}
+          ${late ? `<span class="tt-late">· ${late} in ritardo</span>` : ''}
+          ${skippedCount ? `<span class="tt-skipped">· ${skippedCount} saltat${skippedCount === 1 ? 'o' : 'i'}</span>` : ''}
+        </div>
+        <div class="tt-progress-track"><div class="tt-progress-fill" style="width:${pct}%"></div></div>
+      </div>
+    </div>
+    <div class="tt-week">${cells.join('')}</div>`;
+  box.classList.remove('hidden');
+  box.querySelectorAll('.tt-day').forEach(b =>
+    b.addEventListener('click', () => jumpToCalendarDay(b.dataset.iso)));
+}
+
 async function renderTimeline() {
   if (el.timelineView.classList.contains('hidden')) return;
   const seq = ++timelineRenderSeq;
@@ -2705,11 +2833,13 @@ async function renderTimeline() {
 
   if (seq !== timelineRenderSeq) return; // nel frattempo è partito un aggiornamento più recente
 
+  renderTodayStrip(allTasks);
+
   const showCompleted = el.toggleShowCompleted.checked;
   // If "show completed" is enabled: include all still-uncompleted tasks
   // plus those that were completed today. Otherwise show only unfinished tasks.
   const filtered = showCompleted
-    ? allTasks.filter(t => !isDailyTaskEffectivelyCompleted(t) || isCompletedToday(t))
+    ? allTasks.filter(t => !isDailyTaskEffectivelyCompleted(t) || isCompletedToday(t) || isSkippedOnly(t))
     : allTasks.filter(t => !isDailyTaskEffectivelyCompleted(t));
   const sorted   = sortTasksBySchedule(filtered);
 
@@ -2766,11 +2896,13 @@ async function renderTimeline() {
       const deadlinePast = isDeadlinePast(task.deadline);
 
       const isEffectivelyDone = isCompletedToday(task);
+      const isSkipped = !isEffectivelyDone && isSkippedOnly(task);
       const overdueColor = task.overdue ? getOverdueColor(task) : null;
       const row = document.createElement('div');
       row.className = [
         'timeline-task-row',
         isEffectivelyDone ? 'completed' : '',
+        isSkipped         ? 'skipped'   : '',
         task.overdue      ? 'overdue'   : '',
       ].filter(Boolean).join(' ');
       if (overdueColor) {
@@ -2793,8 +2925,10 @@ async function renderTimeline() {
             ${(() => { if (!isRecurringTask(task) || isCompletedToday(task)) return ''; const bc = getRecurrenceColor(task.recurrence.type); const lb = getRecurrenceLabel(task.recurrence); return `<span class="task-recurrence-badge" style="color:${bc};border-color:${bc}50;background:${bc}18" title="${lb}">↻ ${lb}</span>`; })()}
           </div>
         </div>
-        ${tlNextKey ? `<button class="tl-postpone-btn" title="${postponeTitle(tlNextPeriod)}">»</button>` : ''}
+        ${canSkipTask(task) && !isEffectivelyDone ? skipButtonHtml('tl-skip-btn', task, isSkipped) : ''}
+        ${tlNextKey && !isSkipped ? `<button class="tl-postpone-btn" title="${postponeTitle(tlNextPeriod)}">»</button>` : ''}
       `;
+      if (isSkipped) row.querySelector('.tl-name')?.insertAdjacentHTML('afterend', '<span class="skipped-badge">⏭ saltato</span>');
 
       // ── Milestone inline row: barra + chip, sotto il nome ────
       if (!isEffectivelyDone) {
@@ -2848,6 +2982,13 @@ async function renderTimeline() {
           row.querySelector('.tl-body').insertBefore(msRow, metaEl);
         }
       }
+
+      const tlSkipBtn = row.querySelector('.tl-skip-btn');
+      if (tlSkipBtn) tlSkipBtn.addEventListener('click', async e => {
+        e.stopPropagation();
+        await setTaskSkipped(task.listId, task, todayIsoNow(), !isSkipped);
+        renderTimeline();
+      });
 
       row.querySelector('.tl-check').addEventListener('click', async e => {
         e.stopPropagation();
@@ -3032,7 +3173,8 @@ function renderTaskList() {
   // Split: incomplete first (manual order), done at the bottom.
   // For daily tasks "done" means completed today.
   let incomplete = state.tasks.filter(t => !isDailyTaskEffectivelyCompleted(t));
-  const completed  = state.tasks.filter(t =>  isDailyTaskEffectivelyCompleted(t));
+  const skippedTasks = state.tasks.filter(t => isDailyTaskEffectivelyCompleted(t) && isSkippedOnly(t));
+  const completed  = state.tasks.filter(t =>  isDailyTaskEffectivelyCompleted(t) && !isSkippedOnly(t));
 
   // Apply sorting based on current sort mode
   const sortMode = getCurrentSortMode();
@@ -3045,7 +3187,7 @@ function renderTaskList() {
     incomplete = [...incomplete].sort((a, b) => (b.order ?? 0) - (a.order ?? 0));
   }
 
-  function appendTaskRow(task, isDone) {
+  function appendTaskRow(task, isDone, isSkipped = false) {
     const period       = (!isDone && task.plannedPeriod) ? getPeriod(task.plannedPeriod) : null;
     const deadlinePast = isDeadlinePast(task.deadline);
 
@@ -3053,6 +3195,7 @@ function renderTaskList() {
     li.className = [
       'task-item',
       isDone       ? 'completed' : '',
+      isSkipped    ? 'skipped'   : '',
       task.overdue ? 'overdue'   : '',
     ].filter(Boolean).join(' ');
     li.dataset.id = task.id;
@@ -3062,18 +3205,26 @@ function renderTaskList() {
 
     li.innerHTML = `
       ${isDone || sortMode !== 'inserimento' ? '' : '<span class="task-drag-handle">⠿</span>'}
-      <span class="task-check ${isDone ? 'checked' : ''}" data-action="check"></span>
+      <span class="task-check ${isDone && !isSkipped ? 'checked' : ''}" data-action="check"></span>
       <div class="task-body">
-        <span class="task-name">${escapeHtml(task.name)}</span>
+        <span class="task-name">${escapeHtml(task.name)}</span>${isSkipped ? '<span class="skipped-badge">⏭ saltato</span>' : ''}
         ${buildTaskMetaHtml(task, period, deadlinePast, isDone)}
         ${!isDone && task.milestones && task.milestones.length > 0 ? buildTaskMilestonesHtml(task) : ''}
       </div>
       ${task.notes && !isDone ? '<span class="task-has-notes" title="Ha note"></span>' : ''}
+      ${canSkipTask(task) && (!isDone || isSkipped) ? skipButtonHtml('task-skip-btn', task, isSkipped) : ''}
       ${nextKey ? `<button class="task-postpone-btn" title="${postponeTitle(getPeriod(nextKey))}">»</button>` : ''}
     `;
 
+    const skipBtn = li.querySelector('.task-skip-btn');
+    if (skipBtn) skipBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      setTaskSkipped(state.activeListId, task, todayIsoNow(), !isSkipped);
+    });
+
     li.querySelector('[data-action="check"]').addEventListener('click', e => {
       e.stopPropagation();
+      if (isSkipped) { setTaskSkipped(state.activeListId, task, todayIsoNow(), false); return; }
       updateTask(task.id, buildCompleteUpdate(task, !isDailyTaskEffectivelyCompleted(task)));
     });
     if (nextKey) {
@@ -3107,6 +3258,14 @@ function renderTaskList() {
   }
 
   incomplete.forEach(task => appendTaskRow(task, false));
+
+  if (skippedTasks.length > 0) {
+    const divider = document.createElement('li');
+    divider.className = 'task-completed-divider';
+    divider.innerHTML = `<span class="task-completed-divider-label">Saltati (${skippedTasks.length})</span>`;
+    el.taskList.appendChild(divider);
+    skippedTasks.forEach(task => appendTaskRow(task, true, true));
+  }
 
   if (completed.length > 0) {
     const divider = document.createElement('li');
@@ -3343,6 +3502,15 @@ function saveRecurrence() {
 // DETAIL PANEL
 // ============================================================
 
+/** Pulsante "Salta oggi" della scheda task: solo per task ricorrenti non ancora fatti */
+function updateSkipButton(task) {
+  if (!el.btnSkip) return;
+  const show = canSkipTask(task) && !isCompletedToday(task);
+  el.btnSkip.classList.toggle('hidden', !show);
+  if (!show) return;
+  el.btnSkip.textContent = isSkippedNow(task) ? '↩ Annulla salto' : `⏭ Salta ${skipWord(task)}`;
+}
+
 function openDetailPanel(taskId) {
   const task = state.tasks.find(t => t.id === taskId);
   if (!task) return;
@@ -3351,6 +3519,7 @@ function openDetailPanel(taskId) {
   el.detailTitle.value = task.name;
   el.detailNotes.value = task.notes || '';
   el.btnComplete.textContent = task.completed ? 'Segna incompleto' : 'Segna completo';
+  updateSkipButton(task);
   el.detailDeadline.value = task.deadline || '';
   updateDeadlineStatus(task.deadline);
   populatePeriodSelect(task.plannedPeriod); // ordine sempre aggiornato alla data di oggi
@@ -3403,6 +3572,8 @@ async function openHabitSection(task) {
   habitPanelState.listId = state.activeListId;
   habitPanelState.year   = today.getFullYear();
   habitPanelState.month  = today.getMonth();
+  habitPanelState.mode   = 'done';
+  syncHabitModeButtons();
   await refreshHabitEntries(task.id);
   renderHabitStats(task);
   renderHabitCalGrid();
@@ -3433,11 +3604,34 @@ function renderHabitStats(task) {
   if (createdDate) {
     const from = new Date(createdDate); from.setHours(0, 0, 0, 0);
     const today = new Date(); today.setHours(0, 0, 0, 0);
-    const expected = countScheduledOccurrences(rec, from, today);
+    let expected = countScheduledOccurrences(rec, from, today);
     const done     = countCompletedPeriods(rec, entries);
+    // i giorni saltati non si contano tra quelli "previsti"
+    const doneKeys = new Set(entries.map(e => { const [y, m, d] = e.date.split('-').map(Number); return habitPeriodKeyForDate(rec, new Date(y, m - 1, d)); }));
+    const fromIso = toIso(from.getFullYear(), from.getMonth() + 1, from.getDate());
+    const toIsoStr = toIso(today.getFullYear(), today.getMonth() + 1, today.getDate());
+    const skipKeys = new Set();
+    (task.skippedDates || []).forEach(iso => {
+      if (iso < fromIso || iso > toIsoStr) return;
+      const [y, m, d] = iso.split('-').map(Number);
+      const dt = new Date(y, m - 1, d);
+      if (isPerDayRecurrence(rec) && rec.days && rec.days.length > 0 && !rec.days.includes(dt.getDay())) return;
+      const k = habitPeriodKeyForDate(rec, dt);
+      if (!doneKeys.has(k)) skipKeys.add(k);
+    });
+    expected = Math.max(0, expected - skipKeys.size);
     if (expected > 0) pctText = `${Math.round(Math.min(done / expected, 1) * 100)}%`;
   }
   el.habitStatPct.textContent = pctText;
+}
+
+function syncHabitModeButtons() {
+  document.querySelectorAll('.habit-mode-btn').forEach(b =>
+    b.classList.toggle('active', b.dataset.mode === habitPanelState.mode));
+  const hint = document.querySelector('.habit-cal-hint');
+  if (hint) hint.textContent = habitPanelState.mode === 'skip'
+    ? 'Tocca un giorno per saltarlo (anche nel futuro, es. vacanze): non conta come fatto né come mancato'
+    : 'Tocca un giorno per segnarlo fatto/non fatto';
 }
 
 /** Disegna la griglia del mini-calendario per habitPanelState.year/month */
@@ -3471,15 +3665,29 @@ function renderHabitCalGrid() {
     const iso = toIso(year, month + 1, day);
     const isFuture = iso > todayIso;
     const isDone   = doneDates.has(iso);
+    const skipTask = state.tasks.find(t => t.id === habitPanelState.taskId);
+    const isSkippedDay = !isDone && !!skipTask && (skipTask.skippedDates || []).includes(iso);
+    const skipMode = habitPanelState.mode === 'skip';
     const cell = document.createElement('div');
     cell.className = [
       'habit-cal-cell',
       isDone   ? 'habit-cal-cell--done'   : '',
+      isSkippedDay ? 'habit-cal-cell--skipped' : '',
       isFuture ? 'habit-cal-cell--future' : '',
       iso === todayIso ? 'habit-cal-cell--today' : '',
     ].filter(Boolean).join(' ');
     cell.textContent = day;
-    if (!isFuture) {
+    if (skipMode) {
+      cell.title = isSkippedDay ? 'Saltato — tocca per annullare' : (isDone ? 'Già fatto' : 'Tocca per saltare questo giorno');
+      if (!isDone) cell.addEventListener('click', async () => {
+        const task = state.tasks.find(t => t.id === habitPanelState.taskId);
+        if (!task) return;
+        await setTaskSkipped(habitPanelState.listId, task, iso, !isSkippedDay);
+        renderHabitStats(task);
+        renderHabitCalGrid();
+        updateSkipButton(task);
+      });
+    } else if (!isFuture) {
       cell.title = isDone ? 'Fatto — tocca per togliere la spunta' : 'Tocca per segnare fatto';
       cell.addEventListener('click', async () => {
         const task = state.tasks.find(t => t.id === habitPanelState.taskId);
@@ -3750,10 +3958,7 @@ function bindEvents() {
 
   // Task search bar (sidebar) — apre la modale di ricerca completa al focus
   if (el.sidebarTaskSearch) {
-    el.sidebarTaskSearch.addEventListener('focus', () => openSearch());
-    el.sidebarTaskSearch.addEventListener('keydown', e => {
-      if (e.key === 'Escape') el.sidebarTaskSearch.blur();
-    });
+    initQuickSearch();
   }
   if (el.btnSearchClose) el.btnSearchClose.addEventListener('click', closeSearch);
   if (el.searchBackdrop) el.searchBackdrop.addEventListener('click', e => {
@@ -3977,6 +4182,18 @@ function bindEvents() {
     const newCompleted = !isDailyTaskEffectivelyCompleted(task);
     updateTask(state.activeTaskId, buildCompleteUpdate(task, newCompleted));
     el.btnComplete.textContent = newCompleted ? 'Segna incompleto' : 'Segna completo';
+    setTimeout(() => updateSkipButton(state.tasks.find(t => t.id === state.activeTaskId) || task), 300);
+  });
+
+  if (el.btnSkip) el.btnSkip.addEventListener('click', async () => {
+    if (!state.activeTaskId) return;
+    const task = state.tasks.find(t => t.id === state.activeTaskId);
+    if (!task) return;
+    await setTaskSkipped(state.activeListId, task, todayIsoNow(), !isSkippedNow(task));
+    updateSkipButton(task);
+    if (!el.detailHabitSection.classList.contains('hidden')) {
+      await refreshHabitEntries(task.id); renderHabitStats(task); renderHabitCalGrid();
+    }
   });
 
   el.btnDeleteTask.addEventListener('click', async () => {
@@ -4064,6 +4281,11 @@ function bindEvents() {
   }
 
   // Habit tracker — navigazione mese nel mini-calendario della scheda task
+  document.querySelectorAll('.habit-mode-btn').forEach(b => b.addEventListener('click', () => {
+    habitPanelState.mode = b.dataset.mode;
+    syncHabitModeButtons();
+    renderHabitCalGrid();
+  }));
   if (el.habitCalPrev) {
     el.habitCalPrev.addEventListener('click', () => {
       habitPanelState.month--;
@@ -4254,7 +4476,7 @@ function bindEvents() {
     // Ctrl/Cmd+K — open task search from anywhere
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      openSearch();
+      focusQuickSearch();
       return;
     }
     if (e.key === 'Escape') {
@@ -4288,6 +4510,8 @@ function bindEvents() {
   // ── Custom periods modal ─────────────────────────────────────
   const btnManagePeriods = document.getElementById('btn-manage-periods');
   if (btnManagePeriods) btnManagePeriods.addEventListener('click', openCustomPeriodsModal);
+  const btnPeriodsHome = document.getElementById('btn-periods-home');
+  if (btnPeriodsHome) btnPeriodsHome.addEventListener('click', openCustomPeriodsModal);
 
   const btnCpmClose = document.getElementById('btn-cpm-close');
   if (btnCpmClose) btnCpmClose.addEventListener('click', closeCustomPeriodsModal);
@@ -4660,7 +4884,7 @@ function renderCalDayPanel(iso, periodTasks, dlTasks) {
   // Sezione "Abitudini" — spunta modificabile per i task ricorrenti, per
   // oggi o per un qualsiasi giorno passato (mai per il futuro).
   let hasHabitToggle = false;
-  if (iso <= todayIso) {
+  {
     const sec = buildHabitToggleSection(iso, listNames);
     if (sec) { el.calDayPanelContent.appendChild(sec); hasHabitToggle = true; }
   }
@@ -4701,28 +4925,37 @@ function buildHabitToggleSection(iso, listNames) {
   wrap.innerHTML = `<div class="cal-panel-section-title">🔁 Abitudini</div>`;
 
   const doneIds = new Set(completionsForIso(iso).map(e => e.taskId));
+  const isFutureDay = iso > todayIsoNow();
 
   recurringTasks
     .slice()
     .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
     .forEach(task => {
       const done = doneIds.has(task.id);
+      const skipped = !done && (task.skippedDates || []).includes(iso);
       const row = document.createElement('div');
-      row.className = 'cal-panel-row cal-habit-toggle-row' + (done ? ' completed' : '');
+      row.className = 'cal-panel-row cal-habit-toggle-row' + (done ? ' completed' : '') + (skipped ? ' skipped' : '');
       row.innerHTML = `
-        <span class="task-check ${done ? 'checked' : ''}"></span>
+        ${isFutureDay ? '<span class="cal-habit-future-dot"></span>' : `<span class="task-check ${done ? 'checked' : ''}"></span>`}
         <div class="cal-panel-row-body">
-          <span class="cal-panel-row-name">${escapeHtml(task.name || '—')}</span>
+          <span class="cal-panel-row-name">${escapeHtml(task.name || '—')}${skipped ? '<span class="skipped-badge">⏭ saltato</span>' : ''}</span>
           <div class="cal-panel-row-meta">
             <span class="tl-list-tag">${escapeHtml(listNames[task.listId] || '–')}</span>
           </div>
         </div>
+        ${done ? '' : skipButtonHtml('cal-skip-btn', Object.assign({}, task, { recurrence: task.recurrence }), skipped)}
       `;
+      const refresh = async () => { await refreshCalendarAll(); renderCalendar(); };
+      row.querySelector('.cal-skip-btn')?.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await setTaskSkipped(task.listId, task, iso, !skipped);
+        await refresh();
+      });
       row.addEventListener('click', async (e) => {
         e.stopPropagation();
+        if (isFutureDay) { await setTaskSkipped(task.listId, task, iso, !skipped); await refresh(); return; }
         await toggleHabitDay(task, iso, task.listId);
-        await refreshCalendarAll();
-        renderCalendar();
+        await refresh();
       });
       wrap.appendChild(row);
     });
@@ -4810,8 +5043,76 @@ async function openSearch() {
 }
 
 function closeSearch() {
+  closeQuickSearch(true);
   if (!el.searchBackdrop) return;
   el.searchBackdrop.classList.add('hidden');
+}
+
+// ── Ricerca rapida inline (barra della sidebar → pannello accanto, senza modale) ──
+function quickSearchPanel() { return document.getElementById('sidebar-search-results'); }
+
+function closeQuickSearch(clear) {
+  const p = quickSearchPanel();
+  if (p) p.classList.add('hidden');
+  if (clear && el.sidebarTaskSearch) el.sidebarTaskSearch.value = '';
+}
+
+function positionQuickSearch() {
+  const p = quickSearchPanel(), inp = el.sidebarTaskSearch;
+  if (!p || !inp) return;
+  const r = inp.getBoundingClientRect();
+  const sb = document.getElementById('sidebar').getBoundingClientRect();
+  if (window.innerWidth <= 700) {
+    p.style.left = '12px'; p.style.right = '12px'; p.style.width = 'auto';
+  } else {
+    p.style.left = (sb.right + 12) + 'px'; p.style.right = 'auto';
+    p.style.width = Math.min(480, window.innerWidth - sb.right - 24) + 'px';
+  }
+  p.style.top = (r.bottom + 8) + 'px';
+}
+
+async function updateQuickSearch() {
+  const p = quickSearchPanel();
+  const val = el.sidebarTaskSearch.value;
+  if (!p) return;
+  if (!val.trim()) { p.classList.add('hidden'); return; }
+  positionQuickSearch();
+  p.classList.remove('hidden');
+  if (!searchCache || Date.now() - (searchCache.at || 0) > 30000) {
+    p.innerHTML = '<p class="search-hint">Cerco…</p>';
+    try {
+      const [tasks, completions] = await Promise.all([fetchAllTasks(), fetchAllCompletions()]);
+      searchCache = { tasks, completions, at: Date.now() };
+    } catch (e) { p.innerHTML = '<p class="search-hint">Errore nella ricerca.</p>'; return; }
+  }
+  if (el.sidebarTaskSearch.value === val) renderSearchResults(val, p);
+}
+
+function initQuickSearch() {
+  const inp = el.sidebarTaskSearch;
+  inp.addEventListener('input', updateQuickSearch);
+  inp.addEventListener('focus', () => { if (inp.value.trim()) updateQuickSearch(); });
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { closeQuickSearch(true); inp.blur(); }
+    if (e.key === 'Enter') {
+      const first = quickSearchPanel()?.querySelector('.search-row');
+      if (first) first.click();
+    }
+  });
+  document.addEventListener('click', e => {
+    const p = quickSearchPanel();
+    if (!p || p.classList.contains('hidden')) return;
+    if (!p.contains(e.target) && e.target !== inp) closeQuickSearch(false);
+  });
+  window.addEventListener('resize', () => { if (!quickSearchPanel().classList.contains('hidden')) positionQuickSearch(); });
+}
+
+/** Ctrl+K: se la barra è visibile ci si scrive subito, altrimenti si usa la modale */
+function focusQuickSearch() {
+  const inp = el.sidebarTaskSearch;
+  const r = inp && inp.getBoundingClientRect();
+  if (inp && r.width > 0 && r.right > 0 && r.left < window.innerWidth) { inp.focus(); inp.select(); }
+  else openSearch();
 }
 
 /** Fetch completion-log entries across all time (capped, most recent first) */
@@ -4850,13 +5151,13 @@ async function jumpToCalendarDay(iso) {
   await showCalendar();
 }
 
-function renderSearchResults(rawQuery) {
-  if (!searchCache || !el.searchResults) return;
+function renderSearchResults(rawQuery, target = el.searchResults) {
+  if (!searchCache || !target) return;
   const q = normalizeSearch(rawQuery);
-  el.searchResults.innerHTML = '';
+  target.innerHTML = '';
 
   if (!q) {
-    el.searchResults.innerHTML =
+    target.innerHTML =
       '<p class="search-hint">Digita per cercare tra i tuoi task, passati e presenti.</p>';
     return;
   }
@@ -4874,7 +5175,7 @@ function renderSearchResults(rawQuery) {
     .slice(0, 30);
 
   if (matchedTasks.length === 0 && matchedCompletions.length === 0) {
-    el.searchResults.innerHTML =
+    target.innerHTML =
       `<p class="search-hint">Nessun risultato per «${escapeHtml(rawQuery.trim())}».</p>`;
     return;
   }
@@ -4900,7 +5201,7 @@ function renderSearchResults(rawQuery) {
       row.addEventListener('click', () => { closeSearch(); openList(task.listId, task.id); });
       sec.appendChild(row);
     });
-    el.searchResults.appendChild(sec);
+    target.appendChild(sec);
   }
 
   if (matchedCompletions.length > 0) {
@@ -4923,7 +5224,7 @@ function renderSearchResults(rawQuery) {
       row.addEventListener('click', () => { closeSearch(); jumpToCalendarDay(entry.date); });
       sec.appendChild(row);
     });
-    el.searchResults.appendChild(sec);
+    target.appendChild(sec);
   }
 }
 

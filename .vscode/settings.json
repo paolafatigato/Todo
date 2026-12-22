@@ -1,3 +1,37 @@
 {
-    "liveServer.settings.port": 5502
+    "liveServer.settings.port": 5502,
+    "workbench.colorCustomizations": {
+        "secondarySideBar.background": "#3548C0",
+        "secondarySideBar.foreground": "#FFFFFF",
+        "secondarySideBarTitle.foreground": "#FFFFFF",
+        "secondarySideBar.border": "#A1BEF8",
+        "sideBarSectionHeader.background": "#3548C0",
+        "sideBarSectionHeader.foreground": "#FFFFFF",
+        "panel.background": "#3548C0",
+        "panelTitle.activeForeground": "#FFFFFF",
+        "panelTitle.inactiveForeground": "#A1BEF8",
+        "panelTitle.activeBorder": "#FFF088",
+        "titleBar.activeBackground": "#3548C0",
+        "titleBar.activeForeground": "#FFFFFF",
+        "titleBar.inactiveBackground": "#6F8FE3",
+        "titleBar.inactiveForeground": "#FFFFFF",
+        "titleBar.border": "#A1BEF8",
+        "commandCenter.background": "#2A3A9C",
+        "commandCenter.foreground": "#FFFFFF",
+        "commandCenter.border": "#A1BEF8",
+        "editorGroupHeader.tabsBackground": "#3548C0",
+        "tab.activeBackground": "#FFF088",
+        "tab.activeForeground": "#1B2570",
+        "tab.inactiveBackground": "#3548C0",
+        "tab.inactiveForeground": "#A1BEF8",
+        "tab.hoverBackground": "#6F8FE3",
+        "tab.activeBorderTop": "#FF98A9",
+        "tab.border": "#2A3A9C",
+        "chat.requestBackground": "#2A3A9C",
+        "chat.requestBorder": "#A1BEF8",
+        "chat.slashCommandBackground": "#A1BEF8",
+        "chat.slashCommandForeground": "#1B2570",
+        "chat.avatarBackground": "#A1BEF8",
+        "chat.avatarForeground": "#1B2570"
+    }
 }
