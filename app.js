@@ -2066,11 +2066,11 @@ async function migrateLegacyDailyTasks() {
  * function may have wrongly created for such a task. Safe to re-run:
  * doc ids are deterministic per (task, day).
  */
-async function backfillCompletionLog() {
+async function backfillCompletionLog(preloadedTasks) {
   try {
     const today = new Date();
     const todayIso = toIso(today.getFullYear(), today.getMonth() + 1, today.getDate());
-    const allTasks = await fetchAllTasks();
+    const allTasks = (preloadedTasks && preloadedTasks.length) ? preloadedTasks : await fetchAllTasks();
     const jobs = [];
 
     allTasks.forEach(t => {
@@ -2474,9 +2474,33 @@ async function showCalendar() {
   if (state.unsubscribeTasks) { state.unsubscribeTasks(); state.unsubscribeTasks = null; }
   closeDetailPanel();
   renderSidebar();
-  await backfillCompletionLog();
-  await refreshCalendarAll();
+  // Disegna subito la griglia (con i dati già in memoria) e aggiorna in background:
+  // prima si aspettavano backfill + due download completi prima di mostrare qualcosa.
   renderCalendar();
+  el.calendarView.classList.add('is-loading');
+  try {
+    await refreshCalendarAll();
+    renderCalendar();
+  } finally {
+    el.calendarView.classList.remove('is-loading');
+  }
+  scheduleCompletionBackfill();
+}
+
+/** Il recupero dello storico è una manutenzione: una volta per sessione, in background */
+let completionBackfillDone = false;
+function scheduleCompletionBackfill() {
+  if (completionBackfillDone) return;
+  completionBackfillDone = true;
+  const run = async () => {
+    await backfillCompletionLog(calState.allTasks);
+    if (!el.calendarView.classList.contains('hidden')) {
+      await refreshCalendarCompletions();
+      renderCalendar();
+    }
+  };
+  if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 4000 });
+  else setTimeout(run, 1500);
 }
 
 function showHomepage() {
@@ -3942,18 +3966,24 @@ function bindEvents() {
   if (el.calBtnPrev) el.calBtnPrev.addEventListener('click', () => {
     calState.month--; if (calState.month < 0) { calState.month = 11; calState.year--; }
     calState.selectedIso = null;
-    refreshCalendarAll().then(renderCalendar);
+    calState.completions = [];
+    renderCalendar();
+    refreshCalendarCompletions().then(renderCalendar);
   });
   if (el.calBtnNext) el.calBtnNext.addEventListener('click', () => {
     calState.month++; if (calState.month > 11) { calState.month = 0; calState.year++; }
     calState.selectedIso = null;
-    refreshCalendarAll().then(renderCalendar);
+    calState.completions = [];
+    renderCalendar();
+    refreshCalendarCompletions().then(renderCalendar);
   });
   if (el.calBtnToday) el.calBtnToday.addEventListener('click', () => {
     const now = new Date();
     calState.year = now.getFullYear(); calState.month = now.getMonth();
-    calState.selectedIso = null;
-    refreshCalendarAll().then(renderCalendar);
+    calState.selectedIso = toIso(now.getFullYear(), now.getMonth() + 1, now.getDate()); // "Oggi" seleziona anche il giorno
+    calState.completions = [];
+    renderCalendar();
+    refreshCalendarCompletions().then(renderCalendar);
   });
 
   // Task search bar (sidebar) — apre la modale di ricerca completa al focus
@@ -4894,10 +4924,11 @@ function renderCalDayPanel(iso, periodTasks, dlTasks) {
   let periodOnly = [];
   if (!isPast) {
     if (dlTasks.length > 0) {
-      const sec = buildCalPanelSection('⏰ Scadenze', dlTasks, listNames, true);
+      const sec = buildCalPanelSection('⏰ Scadenze', sortTasksBySchedule(dlTasks), listNames, true);
       el.calDayPanelContent.appendChild(sec);
     }
-    periodOnly = periodTasks.filter(t => !dlTasks.find(d => d.id === t.id));
+    // Stesso ordine di priorità dell'Agenda: periodo più vicino per primo, poi in ritardo, scadenza, nome
+    periodOnly = sortTasksBySchedule(periodTasks.filter(t => !dlTasks.find(d => d.id === t.id)));
     if (periodOnly.length > 0) {
       const sec = buildCalPanelSection('📅 In programma', periodOnly, listNames, false);
       el.calDayPanelContent.appendChild(sec);

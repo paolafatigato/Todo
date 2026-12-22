@@ -5605,3 +5605,7 @@ button:disabled, select:disabled, input:disabled { opacity: 0.5; cursor: not-all
   color: var(--text-muted) !important;
   border: 1px dashed var(--text-muted) !important;
 }
+
+/* Calendario: dati in aggiornamento (la griglia è già visibile) */
+#calendar-view.is-loading #calendar-grid { opacity: 0.6; transition: opacity 150ms; }
+#calendar-view.is-loading #cal-month-label::after { content: ' …'; color: var(--text-muted); }
