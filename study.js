@@ -274,7 +274,7 @@ export function buildStudyRow(list, tasks, goal, opts = {}) {
 
 /**
  * Scheda di una lista di studio (dentro Esami e in cima all'esame).
- * opts: { color, showName, openLabel, onOpen(), onLog(task, added) }
+ * opts: { color, showName, openLabel, onOpen(), onEdit(), onLog(task, added) }
  */
 export function buildStudyCard(list, tasks, opts = {}) {
   const cfg  = list.study;
@@ -293,7 +293,7 @@ export function buildStudyCard(list, tasks, opts = {}) {
   card.innerHTML = `
     <div class="sc-head">
       ${opts.showName ? `<button type="button" class="sc-name">${esc(list.name)}</button>` : ''}
-      <span class="sc-exam">${examLabel(plan)}</span>
+      <span class="sc-exam">${examLabel(plan)}${opts.onEdit ? ' <button type="button" class="sc-edit">✎ Modifica</button>' : ''}</span>
     </div>
     ${pools}
     ${open.length || link || opts.openLabel ? `<div class="sc-actions">
@@ -308,6 +308,7 @@ export function buildStudyCard(list, tasks, opts = {}) {
   `;
 
   card.querySelectorAll('.sc-name, .sc-open').forEach(b => b.addEventListener('click', () => opts.onOpen?.()));
+  card.querySelector('.sc-edit')?.addEventListener('click', () => opts.onEdit());
   wireLog(card, list, tasks, card.querySelector('.sc-log-btn'), opts.onLog);
   return card;
 }

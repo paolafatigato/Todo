@@ -2358,13 +2358,16 @@ function renderMilestones(task, listColorHex) {
     row.className = 'milestone-row' + (m.done ? ' done' : '');
     row.innerHTML = `
       <span class="milestone-check ${m.done ? 'checked' : ''}" data-idx="${idx}"></span>
-      <span class="milestone-name">${escapeHtml(m.name)}</span>
+      <input type="text" class="milestone-name" value="${escapeHtml(m.name)}" aria-label="Nome della tappa" autocomplete="off">
       <button class="milestone-delete" data-idx="${idx}" title="Rimuovi">✕</button>
     `;
     row.querySelector('.milestone-check').addEventListener('click', e => {
       e.stopPropagation();
       toggleMilestone(task, idx);
     });
+    const nameInput = row.querySelector('.milestone-name');
+    nameInput.addEventListener('keydown', e => { if (e.key === 'Enter') nameInput.blur(); });
+    nameInput.addEventListener('change', () => renameMilestone(task, idx, nameInput));
     row.querySelector('.milestone-delete').addEventListener('click', e => {
       e.stopPropagation();
       deleteMilestone(task, idx);
@@ -2392,6 +2395,14 @@ async function toggleMilestone(task, idx) {
   task.milestones = milestones;
   const list = state.lists.find(l => l.id === state.activeListId);
   renderMilestones(task, getListColorHex(list));
+}
+
+async function renameMilestone(task, idx, input) {
+  const name = input.value.trim();
+  if (!name) { input.value = task.milestones[idx].name; return; }
+  const milestones = task.milestones.map((m, i) => i === idx ? { ...m, name } : m);
+  task.milestones = milestones; // subito: un secondo cambio non deve ripartire dai nomi vecchi
+  await updateTask(task.id, { milestones });
 }
 
 async function deleteMilestone(task, idx) {
@@ -2579,6 +2590,10 @@ function listenTasks(listId) {
       const t = state.tasks.find(t => t.id === state.pendingTaskId);
       if (t) openDetailPanel(t.id);
       state.pendingTaskId = null;
+    }
+    if (state.pendingSettings) {
+      state.pendingSettings = false;
+      openListSettings();
     }
   });
 }
@@ -3388,6 +3403,7 @@ function renderTaskList() {
     item.className = 'study-item';
     item.appendChild(buildStudyCard(activeList, state.tasks, {
       color: getListColorHex(activeList),
+      onEdit: openListSettings,
       onLog: (task, added) => logStudy(listId, task, added),
     }));
     el.taskList.appendChild(item);
@@ -3560,7 +3576,7 @@ function buildTaskMetaHtml(task, period, deadlinePast, isDone = false) {
   const studyList = state.lists.find(l => l.id === state.activeListId);
   if (!isDone && isStudyList(studyList) && isMaterial(task)) {
     const unit = (STUDY_UNITS[task.study.unit] || STUDY_UNITS.pp).short;
-    parts.push(`<span class="task-study-chip">${task.study.done?.[paceOnOf(studyList.study)] || 0} / ${task.study.total} ${unit}</span>`);
+    parts.push(`<span class="task-study-chip">${Math.min(task.study.total, task.study.done?.[paceOnOf(studyList.study)] || 0)} / ${task.study.total} ${unit}</span>`);
   }
   if (period && !isDone) {
     const bang = task.overdue ? '<span class="period-bang">!</span>' : '';
@@ -4115,9 +4131,13 @@ function renderLsmMilestones() {
     row.className = 'lsm-ms-row';
     row.innerHTML = `
       <span class="lsm-ms-dot"></span>
-      <span class="lsm-ms-name">${escapeHtml(name)}</span>
+      <input type="text" class="lsm-ms-name" value="${escapeHtml(name)}" aria-label="Nome della tappa" autocomplete="off">
       <button class="lsm-ms-delete" data-idx="${idx}" title="Rimuovi">✕</button>
     `;
+    row.querySelector('.lsm-ms-name').addEventListener('change', e => {
+      const value = e.target.value.trim();
+      if (value) lsmTempMilestones[idx] = value; else e.target.value = lsmTempMilestones[idx];
+    });
     row.querySelector('.lsm-ms-delete').addEventListener('click', () => {
       lsmTempMilestones.splice(idx, 1);
       renderLsmMilestones();
@@ -4150,7 +4170,10 @@ async function saveListSettings() {
     updates.study = { ...list.study, enabled: false }; // i dati restano, se la riaccendi
   }
   if (!el.lsmParent.disabled) updates.parentId = el.lsmParent.value || null;
+  const resync = updates.study?.enabled && list?.study ? state.tasks.filter(t => isMaterial(t)
+    && isStudyFinished(list.study, t.study) !== isStudyFinished(updates.study, t.study)) : [];
   await updateList(state.activeListId, updates);
+  for (const t of resync) await updateTask(t.id, buildCompleteUpdate(t, isStudyFinished(updates.study, t.study)));
   renderSidebar();
   renderListHeader(state.lists.find(l => l.id === state.activeListId));
   updateStudyQuickAdd(state.lists.find(l => l.id === state.activeListId));
@@ -4168,7 +4191,7 @@ async function saveListSettings() {
 function addTrackerItem(name) {
   const scale = +el.trackerQuickMode.value > 1;
   const tracker = { mode: scale ? 'scale' : 'check', marks: {} };
-  if (scale) tracker.labels = readLevelFields(el.trackerLevels);
+  if (scale) Object.assign(tracker, readLevelFields(el.trackerLevels));
   tasksRef(state.activeListId).add({
     name, completed: false, notes: '', order: state.tasks.length,
     deadline: null, plannedPeriod: null, plannedPeriodUntil: null, overdue: false,
@@ -4177,7 +4200,7 @@ function addTrackerItem(name) {
     createdAt: firebase.firestore.FieldValue.serverTimestamp(),
   }).catch(e => { console.warn('addTrackerItem failed', e); showToast('Impossibile aggiungere la voce'); });
   // I nomi dei livelli si svuotano, il numero resta per la voce successiva
-  el.trackerLevels.querySelectorAll('input').forEach(i => { i.value = ''; });
+  el.trackerLevels.querySelectorAll('input').forEach(i => { i.value = i.type === 'color' ? i.defaultValue : ''; });
 }
 
 function renderTrackerList(list, width) {
@@ -4193,7 +4216,11 @@ function renderTrackerList(list, width) {
     // Si scrive solo il giorno toccato: due dispositivi non si sovrascrivono
     onMark: (task, iso, value) => save(task, { [`tracker.marks.${iso}`]: value ?? firebase.firestore.FieldValue.delete() }),
     onRename: (task, name) => save(task, { name }),
-    onConfig: (task, mode, labels) => save(task, { 'tracker.mode': mode, 'tracker.labels': labels }),
+    onConfig: (task, mode, labels, colors) => save(task, { 'tracker.mode': mode, 'tracker.labels': labels, 'tracker.colors': colors }),
+    onLevels: (task, tracker) => save(task, {
+      'tracker.mode': tracker.mode, 'tracker.labels': tracker.labels,
+      'tracker.colors': tracker.colors, 'tracker.marks': tracker.marks,
+    }),
     onDelete: task => {
       if (confirm(`Eliminare “${task.name}” e tutto il suo storico?`)) deleteTask(task.id);
     },
@@ -4416,6 +4443,8 @@ function renderExamBox(box) {
       showName: true,
       openLabel: tasks.some(isMaterial) ? 'Materiali ›' : '+ Aggiungi libri, slide, video ›',
       onOpen: () => openList(exam.id),
+      // le impostazioni si aprono appena i materiali sono caricati
+      onEdit: () => { state.pendingSettings = true; openList(exam.id); },
       onLog: async (task, added) => { await logStudy(exam.id, task, added); load(); },
     }));
     const load = () => fetchTasksForList(exam.id).then(tasks => {
@@ -5393,7 +5422,7 @@ function bindEvents() {
     fillLevelFields(el.trackerLevels, +el.trackerQuickMode.value);
     el.trackerLevels.querySelector('input')?.focus();
   });
-  el.trackerLevels.addEventListener('keydown', e => { if (e.key === 'Enter') el.btnAddTask.click(); });
+  el.trackerLevels.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.type !== 'color') el.btnAddTask.click(); });
 
   // ── Studio ───────────────────────────────────────────────────
   el.lsmStudyEnabled.addEventListener('change', () => {

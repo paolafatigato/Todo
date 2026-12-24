@@ -5901,3 +5901,21 @@ button:disabled, select:disabled, input:disabled { opacity: 0.5; cursor: not-all
 .tr-legend i { width: 10px; height: 10px; border-radius: 3px; }
 .tr-legend small { color: var(--text-muted); }
 .tr-actions select { font-family: var(--font-body); font-size: 0.8rem; color: var(--text-primary); background: var(--surface); border: 1.5px solid var(--border); border-radius: var(--radius-sm); padding: 5px 8px; }
+
+/* Il quadratino del livello è il selettore del colore */
+#tracker-levels input.tr-color, .tr-labels input.tr-color { width: 28px; height: 28px; padding: 0; border: 1px solid var(--border); border-radius: 7px; background: none; cursor: pointer; flex-shrink: 0; overflow: hidden; }
+.tr-color::-webkit-color-swatch-wrapper { padding: 0; }
+.tr-color::-webkit-color-swatch { border: 0; }
+.tr-color::-moz-color-swatch { border: 0; }
+
+/* Modificare al volo */
+input.milestone-name, input.lsm-ms-name { min-width: 0; border: 1px solid transparent; background: transparent; border-radius: var(--radius-sm); padding: 2px 6px; outline: none; font-family: var(--font-body); }
+input.milestone-name { flex: 1; }
+input.milestone-name:hover, input.lsm-ms-name:hover { border-color: var(--border); }
+input.milestone-name:focus, input.lsm-ms-name:focus { border-color: var(--blue); background: var(--surface); }
+.sc-edit { font-size: 0.76rem; font-weight: 600; color: var(--blue); margin-left: 8px; padding: 2px 4px; }
+.sc-edit:hover { text-decoration: underline; }
+.tr-level-remove { color: var(--text-muted); font-size: 0.7rem; width: 20px; height: 20px; border-radius: 50%; }
+.tr-level-remove:hover { background: var(--border); color: var(--dark-red); }
+.tr-level-add { font-size: 0.8rem; font-weight: 600; color: var(--blue); padding: 5px 10px; border: 1.5px dashed var(--border); border-radius: var(--radius-sm); }
+.tr-level-add:hover { border-color: var(--blue); }

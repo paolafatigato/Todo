@@ -4,6 +4,7 @@
 // Lista:  kind: 'tracker'
 // Voce:   tracker: { mode: 'check' | 'scale',
 //                    labels: [da 2 a 5 nomi] (solo 'scale': quanti sono i livelli),
+//                    colors: [come labels; '' = colore della tavolozza],
 //                    marks: { 'YYYY-MM-DD': 1…5 } }   ('check' usa solo 1)
 //
 // Niente scadenze né ritardi: si segna quando una cosa è stata fatta.
@@ -33,7 +34,24 @@ const atNoon = iso => new Date(`${iso}T12:00:00`);
 const marksOf = item => item.tracker?.marks || {};
 const modeOf  = item => item.tracker?.mode === 'scale' ? 'scale' : 'check';
 const levelsOf = item => Math.min(5, Math.max(2, item.tracker?.labels?.length || 5));
-const colorsOf = item => SCALE_COLORS[levelsOf(item)];
+const isHex = c => /^#[0-9a-f]{6}$/i.test(c || '');
+function colorsOf(item) {
+  const own = customColors(item, levelsOf(item)).map(c => isHex(c) ? c.toUpperCase() : null);
+  const used = new Set(own.filter(Boolean));
+  // Un colore automatico non deve ripetere uno scelto a mano
+  return SCALE_COLORS[levelsOf(item)].map((c, i) => {
+    const color = own[i] || (used.has(c) ? SUGGESTED.find(x => !used.has(x)) : c);
+    used.add(color);
+    return color;
+  });
+}
+/** Solo i colori scelti a mano: gli altri continuano a seguire la tavolozza. */
+const customColors = (item, n) => Array.from({ length: n }, (_, i) => item.tracker?.colors?.[i] || '');
+
+// I colori dell'app, proposti nella finestra di scelta del colore
+const SUGGESTED = ['#3548C0', '#6F8FE3', '#A1BEF8', '#5C946E', '#FFF088', '#FF98A9', '#F36B7E', '#DB5ABA', '#B285EC', '#FF0022'];
+const suggestionsHtml = `<datalist id="tr-palette">${SUGGESTED.map(c => `<option value="${c.toLowerCase()}"></option>`).join('')}</datalist>`;
+const colorInput = (i, color) => `<input type="color" class="tr-color" data-i="${i}" list="tr-palette" value="${color.toLowerCase()}" title="Cambia colore" aria-label="Colore del livello ${i + 1}">`;
 const labelsOf = item => Array.from({ length: levelsOf(item) },
   (_, i) => item.tracker?.labels?.[i] || defaultLabel(i, levelsOf(item)));
 // Se i livelli sono diminuiti, i segni più alti valgono come l'ultimo rimasto
@@ -119,9 +137,11 @@ function yearHtml(item, today) {
   }
   const total = Object.keys(marksOf(item)).filter(d => d.startsWith(`${view.year}-`)).length;
   const legend = modeOf(item) === 'scale'
-    ? `<div class="tr-labels">${labelsOf(item).map((label, i) => `<label style="--mark:${colorsOf(item)[i]}">
-        <span></span><input class="tr-label" data-i="${i}" value="${esc(label)}" aria-label="Nome del livello ${i + 1}"></label>`).join('')}</div>`
-    : '';
+    ? `<div class="tr-labels">${suggestionsHtml}${labelsOf(item).map((label, i) => `<label>
+        ${colorInput(i, colorsOf(item)[i])}<input class="tr-label" data-i="${i}" value="${esc(label)}" aria-label="Nome del livello ${i + 1}">
+        <button type="button" class="tr-level-remove" data-i="${i}" title="Togli questo livello" aria-label="Togli il livello ${esc(label)}">✕</button></label>`).join('')}
+        ${levelsOf(item) < 5 ? '<button type="button" class="tr-level-add">+ Livello</button>' : ''}</div>`
+    : '<div><button type="button" class="tr-level-add">+ Aggiungi livelli</button></div>';
   return `<div class="tr-detail">
     <div class="tr-detail-head">
       <button type="button" class="tr-nav" data-year="-1" aria-label="Anno precedente">‹</button>
@@ -133,23 +153,50 @@ function yearHtml(item, today) {
     ${legend}
     <div class="tr-actions">
       <label>Nome <input class="tr-rename" value="${esc(item.name)}"></label>
-      <label>Livelli <select class="tr-levels">${[1, 2, 3, 4, 5].map(n =>
-        `<option value="${n}"${n === (modeOf(item) === 'scale' ? levelsOf(item) : 1) ? ' selected' : ''}>${n === 1 ? 'Fatto / non fatto' : `${n} livelli`}</option>`).join('')}</select></label>
       <button type="button" class="tr-delete">Elimina voce</button>
     </div>
   </div>`;
 }
 
+/**
+ * Toglie il livello `index` (da 0). I giorni segnati con quel livello restano
+ * segnati e passano a quello vicino; quelli più alti scalano di uno.
+ */
+export function withoutLevel(item, index) {
+  const n = levelsOf(item), gone = index + 1;
+  const marks = Object.fromEntries(Object.keys(marksOf(item)).map(iso => {
+    const v = valueOf(item, iso);
+    return [iso, n === 2 ? 1 : v > gone ? v - 1 : v === gone ? Math.max(1, gone - 1) : v];
+  }));
+  if (n === 2) return { mode: 'check', labels: [], colors: [], marks };
+  const drop = list => list.filter((_, i) => i !== index);
+  return { mode: 'scale', labels: drop(labelsOf(item)), colors: drop(customColors(item, n)), marks };
+}
+
+function confirmRemoval(item, index) {
+  const labels = labelsOf(item);
+  const count = Object.keys(marksOf(item)).filter(d => valueOf(item, d) === index + 1).length;
+  if (labels.length === 2) return confirm(`Togliendo “${labels[index]}” la voce diventa “Fatto / non fatto”. I giorni segnati restano tutti.`);
+  if (!count) return true;
+  const into = labels[index === 0 ? 1 : index - 1];
+  return confirm(`${count === 1 ? 'Il giorno segnato' : `I ${count} giorni segnati`} “${labels[index]}” ${count === 1 ? 'diventa' : 'diventano'} “${into}”. Continuare?`);
+}
+
 /** I campi per nominare i livelli mentre si crea una voce (n < 2: nessuno). */
 export function fillLevelFields(box, n) {
-  const old = [...box.querySelectorAll('input')].map(i => i.value);
-  box.innerHTML = n < 2 ? '' : Array.from({ length: n }, (_, i) => `<label style="--mark:${SCALE_COLORS[n][i]}">
-    <span></span><input value="${esc(old[i] || '')}" placeholder="${defaultLabel(i, n)}" aria-label="Nome del livello ${i + 1}" autocomplete="off"></label>`).join('');
+  const old = [...box.querySelectorAll('.tr-new-name')].map(i => i.value);
+  const picked = [...box.querySelectorAll('.tr-color')].map(i => i.value !== i.defaultValue ? i.value : '');
+  box.innerHTML = n < 2 ? '' : suggestionsHtml + Array.from({ length: n }, (_, i) => `<label>
+    ${colorInput(i, SCALE_COLORS[n][i])}<input class="tr-new-name" value="${esc(old[i] || '')}" placeholder="${defaultLabel(i, n)}" aria-label="Nome del livello ${i + 1}" autocomplete="off"></label>`).join('');
+  box.querySelectorAll('.tr-color').forEach((input, i) => { if (picked[i]) input.value = picked[i]; });
 }
 
 export function readLevelFields(box) {
-  const inputs = [...box.querySelectorAll('input')];
-  return inputs.map((input, i) => input.value.trim() || defaultLabel(i, inputs.length));
+  const names = [...box.querySelectorAll('.tr-new-name')];
+  return {
+    labels: names.map((input, i) => input.value.trim() || defaultLabel(i, names.length)),
+    colors: [...box.querySelectorAll('.tr-color')].map(i => i.value !== i.defaultValue ? i.value : ''),
+  };
 }
 
 /** La finestrella per scegliere il livello del giorno. */
@@ -188,7 +235,7 @@ function openPicker(anchor, item, iso, onMark) {
 /**
  * opts: { listId, color, width,
  *         onMark(item, iso, value|null), onRename(item, name),
- *         onConfig(item, mode, labels), onDelete(item) }
+ *         onConfig(item, mode, labels, colors), onLevels(item, tracker), onDelete(item) }
  */
 export function buildTracker(items, opts) {
   if (view.listId !== opts.listId) {
@@ -258,12 +305,24 @@ export function buildTracker(items, opts) {
       });
       el.querySelector('.tr-delete')?.addEventListener('click', () => opts.onDelete(item));
       const inputs = [...el.querySelectorAll('.tr-label')];
-      inputs.forEach(input => input.addEventListener('change', () => opts.onConfig(item, 'scale', inputs.map(i => i.value.trim()))));
-      el.querySelector('.tr-levels')?.addEventListener('change', e => {
-        const n = +e.target.value;
-        if (n === 1) return opts.onConfig(item, 'check', item.tracker?.labels || []);
-        const kept = modeOf(item) === 'scale' ? labelsOf(item) : item.tracker?.labels || [];
-        opts.onConfig(item, 'scale', Array.from({ length: n }, (_, i) => kept[i] || defaultLabel(i, n)));
+      const names = () => inputs.map(i => i.value.trim());
+      inputs.forEach(input => input.addEventListener('change', () =>
+        opts.onConfig(item, 'scale', names(), customColors(item, inputs.length))));
+      el.querySelectorAll('.tr-detail .tr-color').forEach(input => input.addEventListener('change', () => {
+        const colors = customColors(item, inputs.length);
+        colors[+input.dataset.i] = input.value;
+        opts.onConfig(item, 'scale', names(), colors);
+      }));
+      el.querySelectorAll('.tr-level-remove').forEach(b => b.addEventListener('click', () => {
+        const index = +b.dataset.i;
+        if (confirmRemoval(item, index)) opts.onLevels(item, withoutLevel(item, index));
+      }));
+      el.querySelector('.tr-level-add')?.addEventListener('click', () => {
+        const scale = modeOf(item) === 'scale';
+        const n = scale ? levelsOf(item) + 1 : 2;
+        const kept = scale ? labelsOf(item) : [];
+        opts.onConfig(item, 'scale', Array.from({ length: n }, (_, i) => kept[i] || defaultLabel(i, n)),
+          scale ? customColors(item, n) : ['', '']);
       });
     });
   };
