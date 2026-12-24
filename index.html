@@ -85,6 +85,7 @@
     <!-- List view -->
     <section id="list-view" class="hidden">
       <header id="list-header">
+        <button type="button" id="list-breadcrumb" class="hidden" title="Torna alla lista principale"></button>
         <div id="list-title-row">
           <input id="list-title-input" type="text" aria-label="Nome lista" placeholder="Nome lista…" autocomplete="off" />
           <select id="list-sort-select" aria-label="Ordine di visualizzazione" title="Ordine di visualizzazione">
@@ -92,6 +93,7 @@
             <option value="urgenza">⚡ Urgenza</option>
             <option value="nome">🔤 Nome</option>
           </select>
+          <button id="btn-add-sublist" type="button" title="Crea una sottolista o un esame dentro questa lista">+ Sottolista</button>
           <button id="btn-star" title="Segna come preferita" aria-label="Segna come preferita">☆</button>
           <button id="btn-list-settings" title="Impostazioni lista" aria-label="Impostazioni lista">⚙</button>
           <button id="btn-delete-list" title="Elimina lista" aria-label="Elimina lista">🗑</button>
@@ -99,6 +101,30 @@
         <div id="add-task-row">
           <input id="task-input" type="text" aria-label="Nuovo task" placeholder="Aggiungi un task e premi Invio…" autocomplete="off" />
           <div id="add-task-meta">
+            <span id="study-quick" class="hidden">
+              <input id="study-quick-total" type="number" min="1" step="1" inputmode="numeric" placeholder="Quante?" aria-label="Quantità del materiale" />
+              <select id="study-quick-unit" aria-label="Unità di misura">
+                <option value="pp">pagine</option>
+                <option value="slide">slide</option>
+                <option value="min">minuti</option>
+                <option value="cap">capitoli</option>
+              </select>
+            </span>
+            <span id="tracker-quick">
+              <label for="tracker-quick-mode">Tipo di voce</label>
+              <select id="tracker-quick-mode">
+                <option value="1">Fatto / non fatto</option>
+                <option value="2">2 livelli</option>
+                <option value="3">3 livelli</option>
+                <option value="4">4 livelli</option>
+                <option value="5">5 livelli</option>
+              </select>
+              <span id="tracker-levels"></span>
+            </span>
+            <span id="exam-quick">
+              <label>Inizio a studiare <input type="date" id="exam-quick-start" /></label>
+              <label>Data d'esame <input type="date" id="exam-quick-date" /></label>
+            </span>
             <select id="task-period-quick" aria-label="Quando penso di farlo" title="Quando penso di farlo"></select>
             <input id="task-deadline-quick" type="date" aria-label="Data di inizio" title="Data di inizio" />
             <button id="btn-clear-deadline-quick" class="btn-clear-dl-quick" title="Rimuovi scadenza" aria-label="Rimuovi scadenza">✕</button>
@@ -322,6 +348,9 @@
         </div>
       </div>
 
+      <!-- STUDIO — solo nelle liste di studio -->
+      <div class="detail-section hidden" id="detail-study"></div>
+
       <!-- RECURRENCE SECTION -->
       <div class="detail-section recurrence-section" id="detail-recurrence-section">
         <div class="detail-section-title">Ricorrenza</div>
@@ -522,6 +551,23 @@
     <div id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <h3 id="modal-title">Nuova lista</h3>
       <input id="modal-list-name" type="text" aria-label="Nome lista" placeholder="Nome lista…" autocomplete="off" />
+      <div class="modal-types" role="radiogroup" aria-label="Tipo di lista">
+        <label class="modal-type">
+          <input type="radio" name="modal-type" id="modal-type-plain" checked />
+          <strong>Lista</strong>
+          <span>Cose da spuntare</span>
+        </label>
+        <label class="modal-type">
+          <input type="radio" name="modal-type" id="modal-type-exams" />
+          <strong>Esami</strong>
+          <span>Più esami, ognuno con data e pagine</span>
+        </label>
+        <label class="modal-type">
+          <input type="radio" name="modal-type" id="modal-type-tracker" />
+          <strong>Tracker</strong>
+          <span>Quadratini da colorare, senza scadenze</span>
+        </label>
+      </div>
       <div id="modal-actions">
         <button id="btn-modal-cancel">Annulla</button>
         <button id="btn-modal-create">Crea</button>
@@ -547,7 +593,7 @@
         <div id="lsm-color-swatches" class="lsm-swatches"></div>
       </div>
 
-      <div class="lsm-field">
+      <div class="lsm-field" id="lsm-ms-box">
         <label>Tappe predefinite per i nuovi task</label>
         <div id="lsm-milestones-list" class="lsm-milestones"></div>
         <div class="lsm-add-ms-row">
@@ -555,6 +601,79 @@
           <button id="btn-lsm-add-ms" aria-label="Aggiungi tappa predefinita">+</button>
         </div>
         <p class="lsm-hint">I nuovi task in questa lista partiranno con queste tappe già impostate.</p>
+      </div>
+
+      <div class="lsm-field">
+        <label for="lsm-parent">Si trova dentro</label>
+        <select id="lsm-parent"></select>
+        <p id="lsm-parent-hint" class="lsm-hint hidden">Ha già delle sottoliste, quindi resta una lista principale.</p>
+      </div>
+
+      <div class="lsm-field" id="lsm-kind-box">
+        <label for="lsm-kind">Tipo di lista</label>
+        <select id="lsm-kind">
+          <option value="">Lista di task</option>
+          <option value="exams">Raccolta di esami</option>
+          <option value="tracker">Tracker</option>
+        </select>
+        <p id="lsm-kind-hint" class="lsm-hint hidden">Contiene degli esami, quindi resta una raccolta.</p>
+      </div>
+
+      <div class="lsm-field" id="lsm-study-box">
+        <label class="lsm-check"><input type="checkbox" id="lsm-study-enabled" /> Lista di studio (esame o obiettivo con una data)</label>
+      </div>
+
+      <div id="lsm-study-fields" class="hidden">
+        <div class="lsm-study-row">
+          <div class="lsm-field">
+            <label for="lsm-study-start">Inizio a studiare</label>
+            <input id="lsm-study-start" type="date" />
+          </div>
+          <div class="lsm-field">
+            <label for="lsm-study-exam">Data d'esame</label>
+            <input id="lsm-study-exam" type="date" />
+          </div>
+        </div>
+
+        <div class="lsm-field">
+          <label>Giorni di studio</label>
+          <div class="lsm-days">
+            <button type="button" class="lsm-day" data-dow="1">Lun</button>
+            <button type="button" class="lsm-day" data-dow="2">Mar</button>
+            <button type="button" class="lsm-day" data-dow="3">Mer</button>
+            <button type="button" class="lsm-day" data-dow="4">Gio</button>
+            <button type="button" class="lsm-day" data-dow="5">Ven</button>
+            <button type="button" class="lsm-day" data-dow="6">Sab</button>
+            <button type="button" class="lsm-day" data-dow="0">Dom</button>
+          </div>
+        </div>
+        <p id="lsm-study-preview" class="lsm-study-preview" aria-live="polite"></p>
+
+        <div class="lsm-field">
+          <label>Fasi da seguire</label>
+          <div class="lsm-phases">
+            <label class="lsm-check"><input type="checkbox" class="lsm-phase" value="read" /> Lette / viste</label>
+            <label class="lsm-check"><input type="checkbox" class="lsm-phase" value="underlined" /> Sottolineate</label>
+            <label class="lsm-check"><input type="checkbox" class="lsm-phase" value="studied" /> Studiate</label>
+          </div>
+        </div>
+        <div class="lsm-field">
+          <label for="lsm-study-paceon">L'obiettivo giornaliero si calcola su</label>
+          <select id="lsm-study-paceon">
+            <option value="read">Lette / viste</option>
+            <option value="underlined">Sottolineate</option>
+            <option value="studied">Studiate</option>
+          </select>
+        </div>
+
+        <div class="lsm-field">
+          <label for="lsm-study-link">Pagina del corso (Moodle)</label>
+          <input id="lsm-study-link" type="url" placeholder="https://…" autocomplete="off" />
+        </div>
+        <div class="lsm-field">
+          <label for="lsm-study-notes">Note e modalità d'esame</label>
+          <textarea id="lsm-study-notes" rows="3" placeholder="Scritto + orale, cosa portare…"></textarea>
+        </div>
       </div>
 
       <div class="lsm-actions">

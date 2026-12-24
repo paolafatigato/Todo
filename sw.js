@@ -1,9 +1,11 @@
-const CACHE_NAME = 'todo-shell-v9';
+const CACHE_NAME = 'todo-shell-v15';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/styles.css',
   '/app.js',
+  '/study.js',
+  '/tracker.js',
   '/firebase-config.js',
   '/manifest.json',
   '/icon.png',

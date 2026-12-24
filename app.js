@@ -13,6 +13,12 @@
 //   overdue           : boolean       auto-advanced past its period
 // ============================================================
 
+import {
+  STUDY_UNITS, isStudyList, isMaterial, paceOnOf, phasesOf, todayKey, computePlan, poolStatus,
+  withProgress, isStudyFinished, buildStudyCard, studySummary, renderStudyDetail, shortDate, todayGoal, buildStudyRow,
+} from './study.js';
+import { isTracker, buildTracker, trackerSummary, openTrackerItem, fillLevelFields, readLevelFields } from './tracker.js';
+
 const db = firebase.firestore();
 
 db.enablePersistence({ synchronizeTabs: true })
@@ -709,7 +715,7 @@ function appendMissedArchive(allTasks) {
     .sort((a, b) => (b.missedDate || '').localeCompare(a.missedDate || '') || (a.name || '').localeCompare(b.name || ''));
   if (missed.length === 0) return;
   const listNames = {};
-  state.lists.forEach(l => { listNames[l.id] = l.name; });
+  state.lists.forEach(l => { listNames[l.id] = listPath(l); });
 
   const box = document.createElement('details');
   box.className = 'missed-archive';
@@ -1569,6 +1575,37 @@ const el = {
   btnLsmClose:          document.getElementById('btn-lsm-close'),
   btnLsmCancel:         document.getElementById('btn-lsm-cancel'),
   btnLsmSave:           document.getElementById('btn-lsm-save'),
+  // Liste di studio
+  lsmStudyEnabled:      document.getElementById('lsm-study-enabled'),
+  lsmStudyFields:       document.getElementById('lsm-study-fields'),
+  lsmStudyStart:        document.getElementById('lsm-study-start'),
+  lsmStudyExam:         document.getElementById('lsm-study-exam'),
+  lsmStudyPaceOn:       document.getElementById('lsm-study-paceon'),
+  lsmStudyLink:         document.getElementById('lsm-study-link'),
+  lsmStudyNotes:        document.getElementById('lsm-study-notes'),
+  lsmStudyPreview:      document.getElementById('lsm-study-preview'),
+  studyQuick:           document.getElementById('study-quick'),
+  studyQuickTotal:      document.getElementById('study-quick-total'),
+  studyQuickUnit:       document.getElementById('study-quick-unit'),
+  detailStudy:          document.getElementById('detail-study'),
+  // Sottoliste
+  btnAddSublist:        document.getElementById('btn-add-sublist'),
+  listBreadcrumb:       document.getElementById('list-breadcrumb'),
+  lsmParent:            document.getElementById('lsm-parent'),
+  lsmParentHint:        document.getElementById('lsm-parent-hint'),
+  modalTitle:           document.getElementById('modal-title'),
+  modalTypePlain:       document.getElementById('modal-type-plain'),
+  modalTypeExams:       document.getElementById('modal-type-exams'),
+  examQuickStart:       document.getElementById('exam-quick-start'),
+  examQuickDate:        document.getElementById('exam-quick-date'),
+  lsmKind:              document.getElementById('lsm-kind'),
+  lsmKindBox:           document.getElementById('lsm-kind-box'),
+  lsmKindHint:          document.getElementById('lsm-kind-hint'),
+  lsmMsBox:             document.getElementById('lsm-ms-box'),
+  modalTypeTracker:     document.getElementById('modal-type-tracker'),
+  trackerQuickMode:     document.getElementById('tracker-quick-mode'),
+  trackerLevels:        document.getElementById('tracker-levels'),
+  lsmStudyBox:          document.getElementById('lsm-study-box'),
 };
 
 
@@ -1758,6 +1795,7 @@ async function createTaskWithFullSheet(listId) {
  *  altrove apre la scheda completa nella lista preferita (o la prima). */
 function handleSidebarNewTask() {
   const inList = el.listView && !el.listView.classList.contains('hidden') && state.activeListId;
+  // In una raccolta "+" porta al campo "nuovo esame": è lo stesso campo
   if (inList && el.taskInput) {
     el.taskInput.scrollIntoView({ block: 'nearest' });
     el.taskInput.focus();
@@ -1796,8 +1834,9 @@ function pickTimelineTargetList() {
   if (el.tlTaskListSel && el.tlTaskListSel.value && el.tlQuickAddBar && !el.tlQuickAddBar.classList.contains('hidden')) {
     return el.tlTaskListSel.value;
   }
-  const starred = state.lists.find(l => l.starred);
-  return (starred && starred.id) || (state.lists[0] && state.lists[0].id) || null;
+  const lists = taskLists();
+  const starred = lists.find(l => l.starred);
+  return (starred || lists[0])?.id || null;
 }
 
 /** Crea subito un task con questo nome (usato dal dropdown "task frequenti"
@@ -2052,7 +2091,12 @@ async function addTask(name, periodKey, deadline, recurrence) {
   const defaultMs = (list && list.defaultMilestones)
     ? list.defaultMilestones.map(name => ({ id: Date.now().toString(36) + Math.random().toString(36).slice(2), name, done: false }))
     : [];
+  // Lista di studio: con una quantità il task diventa un materiale
+  const qty = isStudyList(list) ? Math.round(+el.studyQuickTotal.value) : 0;
+  const study = qty > 0 ? { unit: el.studyQuickUnit.value, total: qty, done: {}, log: {} } : null;
+  if (study) el.studyQuickTotal.value = '';
   await tasksRef(state.activeListId).add({
+    ...(study ? { study } : {}),
     name: name.trim(), completed: false, notes: '', order: state.tasks.length,
     deadline: deadline || null,
     plannedPeriod: finalPeriodKey || null,
@@ -2508,6 +2552,9 @@ function listenLists() {
     renderSidebar();
 
     // Also refresh whichever view is currently active
+    const openedList = state.lists.find(l => l.id === state.activeListId);
+    if (openedList) renderListHeader(openedList);
+    if (openedList && isExamBox(openedList) && !el.listView.classList.contains('hidden')) renderTaskList();
     if (!el.homepage.classList.contains('hidden'))      renderHomepage();
     if (!el.timelineView.classList.contains('hidden'))  renderTimeline();
     if (!el.calendarView.classList.contains('hidden'))  { refreshCalendarAll().then(renderCalendar); }
@@ -2609,6 +2656,7 @@ function showTimeline(scrollPos = null) {
 }
 
 function openList(listId, pendingTaskId) {
+  if (state.activeListId !== listId) state.tasks = [];
   state.activeListId = listId;
   state.pendingTaskId = pendingTaskId || null;
   const list = state.lists.find(l => l.id === listId);
@@ -2618,6 +2666,7 @@ function openList(listId, pendingTaskId) {
   el.listView.classList.remove('hidden');
   el.listTitleInput.value = list.name;
   updateStarButton(list.starred);
+  renderListHeader(list);
 
   // Apply list accent color to the header border
   const colorHex = getListColorHex(list);
@@ -2628,6 +2677,12 @@ function openList(listId, pendingTaskId) {
   }
   el.listTitleInput.style.color = colorHex || '';
 
+  updateStudyQuickAdd(list);
+  // Le voci di un tracker non hanno la scheda task: si apre il loro anno
+  if (isTracker(list) && pendingTaskId) {
+    openTrackerItem(pendingTaskId);
+    state.pendingTaskId = pendingTaskId = null;
+  }
   if (!pendingTaskId) closeDetailPanel();
   listenTasks(listId);
   renderSidebar();
@@ -2650,21 +2705,38 @@ function renderSidebar() {
   // On mobile the search is in homepage; on desktop it's in the sidebar
   const query = (el.sidebarSearch?.value || el.homeSearch?.value || '').trim().toLowerCase();
   el.listsNav.innerHTML = '';
+  // Con una ricerca: elenco piatto. Altrimenti le sottoliste stanno sotto la loro lista.
+  const collapsed = collapsedLists();
   const filtered = query
-    ? state.lists.filter(l => (l.name || '').toLowerCase().includes(query))
-    : state.lists;
+    ? treeLists().filter(l => (l.name || '').toLowerCase().includes(query))
+    : topLists().flatMap(l => {
+        const subs = sublistsOf(l);
+        const open = !collapsed.has(l.id) || subs.some(s => s.id === activeNavId());
+        return open ? [l, ...subs] : [l];
+      });
 
   filtered.forEach(list => {
+    const parent = parentOf(list);
+    const subs = sublistsOf(list);
+    const open = subs.length && filtered.includes(subs[0]);
     const li = document.createElement('li');
-    li.className = 'nav-item' + (list.id === state.activeListId ? ' active' : '');
+    li.className = 'nav-item' + (list.id === (query ? state.activeListId : activeNavId()) ? ' active' : '')
+      + (parent && !query ? ' nav-item-child' : '');
     li.dataset.id = list.id;
+    li.dataset.parent = parent ? parent.id : '';
     li.draggable = !query;
     li.innerHTML = `
       ${!query ? '<span class="nav-drag-handle">⠿</span>' : ''}
-      <span class="nav-item-name">${escapeHtml(list.name)}</span>
+      <span class="nav-item-name">${escapeHtml(query ? listPath(list) : list.name)}</span>
       <span class="nav-item-star ${list.starred ? 'starred' : ''}">${list.starred ? '★' : ''}</span>
+      ${subs.length && !query ? `<button type="button" class="nav-item-toggle" aria-expanded="${!!open}" aria-label="Mostra o nascondi le sottoliste" title="${subs.length} sottoliste">${open ? '▾' : '▸'}</button>` : ''}
     `;
     li.addEventListener('click', () => openList(list.id));
+    li.querySelector('.nav-item-toggle')?.addEventListener('click', e => {
+      e.stopPropagation();
+      toggleCollapsed(list.id);
+      renderSidebar();
+    });
     el.listsNav.appendChild(li);
   });
 
@@ -2694,8 +2766,8 @@ function renderHomepage() {
 
   const query = (el.homeSearch?.value || el.sidebarSearch?.value || '').trim().toLowerCase();
   const visibleLists = query
-    ? state.lists.filter(l => (l.name || '').toLowerCase().includes(query))
-    : state.lists;
+    ? treeLists().filter(l => (l.name || '').toLowerCase().includes(query))
+    : topLists();
 
   if (visibleLists.length === 0 && state.lists.length === 0) {
     el.homeCards.innerHTML = `
@@ -2725,7 +2797,7 @@ function renderHomepage() {
     card.innerHTML = `
       <div class="home-card-top">
         <div class="home-card-info">
-          <div class="home-card-name">${escapeHtml(list.name)}</div>
+          <div class="home-card-name">${escapeHtml(query ? listPath(list) : list.name)}</div>
         </div>
         ${list.starred ? '<div class="home-card-star">★</div>' : ''}
       </div>
@@ -2735,6 +2807,8 @@ function renderHomepage() {
     `;
     // Clicking the top part opens the list
     card.querySelector('.home-card-top').addEventListener('click', () => openList(list.id));
+    const subs = query ? [] : childrenOf(list.id);
+    if (subs.length) card.querySelector('.home-card-top').after(buildSublistRows(subs));
     el.homeCards.appendChild(card);
 
     // Async: fetch tasks and render the 2 nearest
@@ -2792,8 +2866,24 @@ function renderHomeCardTasks(listId, tasks) {
     preview = [...preview, ...noPeriod].slice(0, 2);
   }
 
+  const studyList = state.lists.find(l => l.id === listId);
+  if (isTracker(studyList)) {
+    const line = document.createElement('div');
+    line.className = 'home-card-study';
+    line.textContent = trackerSummary(tasks);
+    container.appendChild(line);
+    return;
+  }
+  if (isStudyList(studyList)) {
+    const line = document.createElement('div');
+    line.className = 'home-card-study';
+    line.textContent = studySummary(studyList, tasks);
+    container.appendChild(line);
+  }
+
   if (preview.length === 0) {
-    container.innerHTML = '<span class="home-card-empty">Nessun task</span>';
+    if (childrenOf(listId).length) return; // le sottoliste sono già lì sopra
+    container.insertAdjacentHTML('beforeend', '<span class="home-card-empty">Nessun task</span>');
     return;
   }
 
@@ -2866,8 +2956,11 @@ function renderTodayStrip(allTasks) {
     const k = effectivePeriodKey(t);
     return k === 'oggi' || k === 'ogni_giorno';
   });
-  const done  = todays.filter(t => isCompletedToday(t)).length;
-  const total = todays.filter(t => !isDailyTaskEffectivelyCompleted(t) || isCompletedToday(t)).length;
+  const goals = state.lists.filter(isStudyList)
+    .map(l => todayGoal(l.study, allTasks.filter(t => t.listId === l.id)))
+    .filter(g => g && g.pools.length);
+  const done  = todays.filter(t => isCompletedToday(t)).length + goals.filter(g => g.met).length;
+  const total = todays.filter(t => !isDailyTaskEffectivelyCompleted(t) || isCompletedToday(t)).length + goals.length;
   const pct   = total ? Math.round(done / total * 100) : 0;
   const late  = allTasks.filter(t => t.overdue && !isDailyTaskEffectivelyCompleted(t)).length;
   const skippedCount = allTasks.filter(t => isSkippedOnly(t)).length;
@@ -2944,22 +3037,27 @@ async function renderTimeline() {
   const showCompleted = el.toggleShowCompleted.checked;
   // If "show completed" is enabled: include all still-uncompleted tasks
   // plus those that were completed today. Otherwise show only unfinished tasks.
-  const filtered = showCompleted
+  // I materiali di studio stanno già nella scheda "Studio": non ripeterli sotto
+  const studyIds = new Set(state.lists.filter(isStudyList).map(l => l.id));
+  const filtered = (showCompleted
     ? allTasks.filter(t => !isDailyTaskEffectivelyCompleted(t) || isCompletedToday(t) || isSkippedOnly(t))
-    : allTasks.filter(t => !isDailyTaskEffectivelyCompleted(t));
-  const sorted   = sortTasksBySchedule(filtered);
+    : allTasks.filter(t => !isDailyTaskEffectivelyCompleted(t))
+  ).filter(t => !(studyIds.has(t.listId) && isMaterial(t)));
+  const trackerIds = new Set(state.lists.filter(isTracker).map(l => l.id));
+  const sorted   = sortTasksBySchedule(filtered.filter(t => !trackerIds.has(t.listId)));
 
   if (sorted.length === 0) {
     el.timelineContent.innerHTML =
       '<div class="empty-state"><div class="empty-state-icon">✓</div>' +
       '<div class="empty-state-text">Nessun task da mostrare.</div></div>';
+    addAgendaStudy(allTasks);
     appendMissedArchive(allTasks);
     return;
   }
 
   // Build a lookup: listId → list name
   const listNames = {};
-  state.lists.forEach(l => { listNames[l.id] = l.name; });
+  state.lists.forEach(l => { listNames[l.id] = listPath(l); });
 
   // Group tasks by plannedPeriod key.
   // 'ogni_giorno' tasks are folded into the 'oggi' bucket so they
@@ -2985,6 +3083,7 @@ async function renderTimeline() {
     // Period section header
     const section = document.createElement('div');
     section.className = 'timeline-section';
+    section.dataset.period = period ? period.key : '';
 
     const headerColor = period ? period.color : '#aaaaaa';
     section.innerHTML = `
@@ -3133,6 +3232,7 @@ async function renderTimeline() {
     el.timelineContent.appendChild(section);
   });
 
+  addAgendaStudy(allTasks);
   appendMissedArchive(allTasks);
   setTimelineScroll(scrollPos);
 }
@@ -3274,14 +3374,53 @@ function openPostponePicker(anchor, currentKey, onPick) {
 // ============================================================
 
 function renderTaskList() {
+  const width = el.taskList.clientWidth; // prima di svuotare, per non perdere lo scorrimento
   el.taskList.innerHTML = '';
 
+  const activeList = state.lists.find(l => l.id === state.activeListId);
+  if (isTracker(activeList)) {
+    renderTrackerList(activeList, width);
+    return;
+  }
+  if (isStudyList(activeList)) {
+    const listId = activeList.id;
+    const item = document.createElement('li');
+    item.className = 'study-item';
+    item.appendChild(buildStudyCard(activeList, state.tasks, {
+      color: getListColorHex(activeList),
+      onLog: (task, added) => logStudy(listId, task, added),
+    }));
+    el.taskList.appendChild(item);
+  }
+
+  if (isExamBox(activeList)) {
+    renderExamBox(activeList);
+    if (!state.tasks.length) return;
+  }
+
+  const subs = activeList ? sublistsOf(activeList) : [];
+  if (subs.length) {
+    const block = document.createElement('li');
+    block.className = 'sublists';
+    block.innerHTML = `
+      <div class="sublists-head">
+        <span>Sottoliste</span>
+        <button type="button" class="sublists-add">+ Aggiungi</button>
+      </div>`;
+    block.querySelector('.sublists-add').addEventListener('click', () => showModal(activeList.id));
+    block.appendChild(buildSublistRows(subs));
+    el.taskList.appendChild(block);
+    el.taskList.insertAdjacentHTML('beforeend', '<li class="sublists-head"><span>Cose sfuse</span></li>');
+  }
+
   if (state.tasks.length === 0) {
-    el.taskList.innerHTML = `
+    el.taskList.insertAdjacentHTML('beforeend', subs.length
+      ? '<li class="sublists-empty">Niente di sfuso. Scrivi qui sopra cose come “pagare la rata”.</li>'
+      : `
       <div class="empty-state">
         <div class="empty-state-icon">✓</div>
         <div class="empty-state-text">Tutto a posto! Aggiungi il primo task.</div>
-      </div>`;
+      </div>`);
     return;
   }
 
@@ -3418,6 +3557,11 @@ function renderTaskList() {
 // isDone=true → hide period / deadline chips (task already done)
 function buildTaskMetaHtml(task, period, deadlinePast, isDone = false) {
   const parts = [];
+  const studyList = state.lists.find(l => l.id === state.activeListId);
+  if (!isDone && isStudyList(studyList) && isMaterial(task)) {
+    const unit = (STUDY_UNITS[task.study.unit] || STUDY_UNITS.pp).short;
+    parts.push(`<span class="task-study-chip">${task.study.done?.[paceOnOf(studyList.study)] || 0} / ${task.study.total} ${unit}</span>`);
+  }
   if (period && !isDone) {
     const bang = task.overdue ? '<span class="period-bang">!</span>' : '';
     if (period.key === 'ogni_giorno') {
@@ -3698,6 +3842,7 @@ function openDetailPanel(taskId) {
   renderMilestones(task, listColorHex);
   renderRecurrenceUI(task);
   openHabitSection(task);
+  renderDetailStudy(task);
 }
 
 /**
@@ -3882,14 +4027,29 @@ function closeDetailPanel() {
 // MODAL
 // ============================================================
 
-function showModal() { el.modalBackdrop.classList.remove('hidden'); el.modalListName.value = ''; setTimeout(() => el.modalListName.focus(), 50); }
+let modalParentId = null; // valorizzato = si sta creando una sottolista
+
+function showModal(parentId) {
+  // Collegata anche direttamente ai click: in quel caso arriva l'evento, non un id
+  modalParentId = typeof parentId === 'string' ? parentId : null;
+  const parent = state.lists.find(l => l.id === modalParentId);
+  el.modalTitle.textContent = parent ? `Nuova sottolista di ${parent.name}` : 'Nuova lista';
+  el.modalListName.value = '';
+  el.modalTypePlain.checked = true;
+  el.modalBackdrop.classList.remove('hidden');
+  setTimeout(() => el.modalListName.focus(), 50);
+}
 function hideModal() { el.modalBackdrop.classList.add('hidden'); }
 
 async function handleCreateList() {
   const name = el.modalListName.value.trim();
   if (!name) return;
+  const parent = state.lists.find(l => l.id === modalParentId);
   hideModal();
   const docRef = await listsRef().add({
+    ...(parent ? { parentId: parent.id, color: parent.color || null } : {}),
+    ...(el.modalTypeExams.checked ? { kind: 'exams' } : {}),
+    ...(el.modalTypeTracker.checked ? { kind: 'tracker' } : {}),
     name, starred: false, order: state.lists.length,
     createdAt: firebase.firestore.FieldValue.serverTimestamp()
   });
@@ -3938,6 +4098,8 @@ function openListSettings() {
   el.lsmColorSwatches.insertBefore(noColor, el.lsmColorSwatches.firstChild);
 
   renderLsmMilestones();
+  fillStudySettings(list);
+  fillParentSelect(list);
   el.listSettingsBackdrop.classList.remove('hidden');
   setTimeout(() => el.lsmName.focus(), 50);
 }
@@ -3974,10 +4136,427 @@ async function saveListSettings() {
     color: colorKey || null,
     defaultMilestones: [...lsmTempMilestones],
   };
+  const list = state.lists.find(l => l.id === state.activeListId);
+  const study = readStudySettings();
+  const kind = el.lsmKind.value;
+  if (!el.lsmKind.disabled) updates.kind = kind || null;
+  if (study.enabled && !kind) {
+    const error = !study.weekdays.length ? 'Scegli almeno un giorno di studio.'
+      : study.startDate && study.examDate && study.startDate >= study.examDate ? 'La data di inizio deve venire prima dell’esame.'
+      : '';
+    if (error) { alert(error); return; }
+    updates.study = study;
+  } else if (list?.study) {
+    updates.study = { ...list.study, enabled: false }; // i dati restano, se la riaccendi
+  }
+  if (!el.lsmParent.disabled) updates.parentId = el.lsmParent.value || null;
   await updateList(state.activeListId, updates);
+  renderSidebar();
+  renderListHeader(state.lists.find(l => l.id === state.activeListId));
+  updateStudyQuickAdd(state.lists.find(l => l.id === state.activeListId));
+  renderTaskList();
   // Also update the title input live
   el.listTitleInput.value = name;
   closeListSettings();
+}
+
+
+// ============================================================
+// TRACKER (griglie e logica in tracker.js)
+// ============================================================
+
+function addTrackerItem(name) {
+  const scale = +el.trackerQuickMode.value > 1;
+  const tracker = { mode: scale ? 'scale' : 'check', marks: {} };
+  if (scale) tracker.labels = readLevelFields(el.trackerLevels);
+  tasksRef(state.activeListId).add({
+    name, completed: false, notes: '', order: state.tasks.length,
+    deadline: null, plannedPeriod: null, plannedPeriodUntil: null, overdue: false,
+    recurrence: null, milestones: [],
+    tracker,
+    createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+  }).catch(e => { console.warn('addTrackerItem failed', e); showToast('Impossibile aggiungere la voce'); });
+  // I nomi dei livelli si svuotano, il numero resta per la voce successiva
+  el.trackerLevels.querySelectorAll('input').forEach(i => { i.value = ''; });
+}
+
+function renderTrackerList(list, width) {
+  const listId = list.id;
+  const save = (item, data) => tasksRef(listId).doc(item.id).update(data)
+    .catch(e => { console.warn('tracker save failed', e); showToast('Impossibile salvare'); });
+  const item = document.createElement('li');
+  item.className = 'study-item';
+  item.appendChild(buildTracker([...state.tasks].sort((a, b) => (a.order || 0) - (b.order || 0)), {
+    listId,
+    color: getListColorHex(list) || 'var(--blue)',
+    width,
+    // Si scrive solo il giorno toccato: due dispositivi non si sovrascrivono
+    onMark: (task, iso, value) => save(task, { [`tracker.marks.${iso}`]: value ?? firebase.firestore.FieldValue.delete() }),
+    onRename: (task, name) => save(task, { name }),
+    onConfig: (task, mode, labels) => save(task, { 'tracker.mode': mode, 'tracker.labels': labels }),
+    onDelete: task => {
+      if (confirm(`Eliminare “${task.name}” e tutto il suo storico?`)) deleteTask(task.id);
+    },
+  }));
+  el.taskList.appendChild(item);
+}
+
+
+// ============================================================
+// SOTTOLISTE
+// Una sottolista è una lista normale con `parentId`: task, studio,
+// Agenda e Calendario funzionano come per le altre. Un solo livello.
+// ============================================================
+
+// Una raccolta di esami (kind 'exams') contiene esami: ognuno è una lista con
+// le sue date, e dentro i suoi materiali. È l'unico caso con un livello in più.
+const isExamBox = list => list?.kind === 'exams';
+
+/** La lista madre, o null. Se la madre non esiste più la lista torna principale. */
+function parentOf(list) {
+  const parent = list?.parentId && state.lists.find(l => l.id === list.parentId);
+  if (!parent || parent.id === list.id) return null;
+  if (!parent.parentId) return parent;
+  const top = state.lists.find(l => l.id === parent.parentId);
+  return isExamBox(parent) && !isExamBox(list) && top && !top.parentId ? parent : null;
+}
+const isExam     = list => isExamBox(parentOf(list));
+const childrenOf = id => state.lists.filter(l => parentOf(l)?.id === id);
+const topLists   = () => state.lists.filter(l => !parentOf(l));
+const branch     = list => [list, ...childrenOf(list.id).flatMap(branch)];
+const treeLists  = () => topLists().flatMap(branch);
+/** Le liste in cui si possono mettere task (raccolte e tracker hanno altro). */
+const taskLists  = () => treeLists().filter(l => !isExamBox(l) && !isTracker(l));
+/** Le sottoliste che si vedono in barra laterale: gli esami stanno nella raccolta. */
+const sublistsOf = list => isExamBox(list) ? [] : childrenOf(list.id);
+
+function listPath(list) {
+  const parent = parentOf(list);
+  return parent ? `${listPath(parent)} › ${list.name}` : (list?.name || '');
+}
+
+/** Liste chiuse nella barra laterale: preferenza di questo dispositivo. */
+function collapsedLists() {
+  try { return new Set(JSON.parse(localStorage.getItem('todo-collapsed-lists')) || []); }
+  catch { return new Set(); }
+}
+function toggleCollapsed(id) {
+  const set = collapsedLists();
+  if (!set.delete(id)) set.add(id);
+  try { localStorage.setItem('todo-collapsed-lists', JSON.stringify([...set])); } catch {}
+}
+
+function renderListHeader(list) {
+  if (!list) return;
+  const parent = parentOf(list);
+  el.listBreadcrumb.classList.toggle('hidden', !parent);
+  el.listBreadcrumb.textContent = parent ? `‹ ${parent.name}` : '';
+  const box = isExamBox(list);
+  el.btnAddSublist.classList.toggle('hidden', !!parent || box);
+  // In una raccolta il campo in alto aggiunge un esame, non un task
+  const tracker = isTracker(list);
+  el.listView.classList.toggle('is-exam-box', box);
+  el.listView.classList.toggle('is-tracker', tracker);
+  if (tracker) el.btnAddSublist.classList.add('hidden');
+  el.taskInput.placeholder = box ? 'Nuovo esame e Invio…'
+    : tracker ? 'Cosa vuoi tracciare? (es. Doccia)'
+    : 'Aggiungi un task e premi Invio…';
+  if (box && !el.examQuickStart.value) el.examQuickStart.value = todayKey();
+}
+
+const sublistMeta = new Map(); // id → ultimo riepilogo, per non lampeggiare a ogni aggiornamento
+
+function describeSublist(list, tasks) {
+  if (isTracker(list)) return { text: trackerSummary(tasks), pct: null };
+  if (isExamBox(list)) {
+    const exams = childrenOf(list.id);
+    if (!exams.length) return { text: 'Nessun esame', pct: null };
+    const next = sortExams(exams).find(e => e.study?.examDate >= todayKey());
+    return { text: `${exams.length} ${exams.length === 1 ? 'esame' : 'esami'}`
+      + (next ? ` · prossimo: ${next.name}, ${shortDate(next.study.examDate)}` : ''), pct: null };
+  }
+  if (isStudyList(list)) {
+    const plan = computePlan(list.study, tasks);
+    const goal = plan.isStudyDay ? plan.pools.reduce((s, p) => s + p.perDay, 0) : 0;
+    const done = plan.pools.reduce((s, p) => s + Math.min(p.done, p.perDay), 0);
+    return { text: studySummary(list, tasks), pct: goal ? Math.round(done / goal * 100) : null };
+  }
+  const open = tasks.filter(t => !isDailyTaskEffectivelyCompleted(t)).length;
+  return { text: open ? `${open} da fare` : tasks.length ? 'Tutto fatto' : 'Vuota', pct: null };
+}
+
+/** Righe delle sottoliste: nome, a che punto è, barra di oggi per gli esami. */
+function buildSublistRows(subs) {
+  const box = document.createElement('div');
+  box.className = 'sublist-rows';
+  subs.forEach(sub => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'sublist-row';
+    row.style.setProperty('--sub-color', getListColorHex(sub) || 'var(--blue)');
+    row.innerHTML = `
+      <span class="sublist-dot"></span>
+      <span class="sublist-body">
+        <span class="sublist-name">${escapeHtml(sub.name)}</span>
+        <span class="sublist-meta"></span>
+        <span class="sublist-bar hidden"><span></span></span>
+      </span>
+      <span class="sublist-go" aria-hidden="true">›</span>`;
+    row.addEventListener('click', e => { e.stopPropagation(); openList(sub.id); });
+
+    const paint = ({ text, pct }) => {
+      row.querySelector('.sublist-meta').textContent = text;
+      const bar = row.querySelector('.sublist-bar');
+      bar.classList.toggle('hidden', pct === null);
+      bar.classList.toggle('met', pct >= 100);
+      bar.firstElementChild.style.width = `${Math.min(100, pct || 0)}%`;
+    };
+    if (sublistMeta.has(sub.id)) paint(sublistMeta.get(sub.id));
+    fetchTasksForList(sub.id).then(tasks => {
+      const meta = describeSublist(sub, tasks);
+      sublistMeta.set(sub.id, meta);
+      paint(meta);
+    }).catch(e => console.warn('sottolista non caricata', e));
+    box.appendChild(row);
+  });
+  return box;
+}
+
+/** Nelle impostazioni: dentro quale lista sta questa. */
+function fillParentSelect(list) {
+  const box = isExamBox(list);
+  const exam = isExam(list);
+  const hasSubs = !box && childrenOf(list.id).length > 0;
+  el.lsmParent.innerHTML = '<option value="">Nessuna: è una lista principale</option>';
+  // Si entra in una lista principale; una lista di studio anche in una raccolta di esami
+  treeLists().filter(l => l.id !== list.id && (!parentOf(l) || (isExamBox(l) && !box && isStudyList(list))))
+    .forEach(l => {
+      const opt = document.createElement('option');
+      opt.value = l.id;
+      opt.textContent = listPath(l);
+      el.lsmParent.appendChild(opt);
+    });
+  el.lsmParent.value = parentOf(list)?.id || '';
+  el.lsmParent.disabled = hasSubs;
+  el.lsmParentHint.classList.toggle('hidden', !hasSubs);
+
+  // Un esame resta un esame; una raccolta con esami dentro resta una raccolta
+  const hasExams = box && childrenOf(list.id).length > 0;
+  const special = box || isTracker(list);
+  el.lsmKind.value = list.kind || '';
+  el.lsmKind.disabled = hasExams || hasSubs || exam;
+  el.lsmKindBox.classList.toggle('hidden', exam || hasSubs);
+  el.lsmKindHint.classList.toggle('hidden', !hasExams);
+  el.lsmStudyBox.classList.toggle('hidden', special || exam);
+  el.lsmMsBox.classList.toggle('hidden', special);
+  if (special) el.lsmStudyFields.classList.add('hidden');
+}
+
+// ── Raccolta di esami ─────────────────────────────────────────
+
+const activeNavId = () => {
+  const list = state.lists.find(l => l.id === state.activeListId);
+  return isExam(list) ? parentOf(list).id : state.activeListId;
+};
+
+/** Prima gli esami in arrivo (per data), poi quelli senza data, in fondo i passati. */
+function sortExams(exams) {
+  const rank = e => !e.study?.examDate ? 1 : e.study.examDate < todayKey() ? 2 : 0;
+  return [...exams].sort((a, b) => rank(a) - rank(b)
+    || (a.study?.examDate || '').localeCompare(b.study?.examDate || '')
+    || (a.order || 0) - (b.order || 0));
+}
+
+const EXAM_COLORS = ['c5', 'c9', 'c2', 'c7', 'c11', 'c4', 'c8', 'c12'];
+
+/** Aggiunge un esame alla raccolta aperta. false = date da correggere. */
+function addExam(name) {
+  const startDate = el.examQuickStart.value || todayKey();
+  const examDate = el.examQuickDate.value || null;
+  if (examDate && startDate >= examDate) {
+    alert('La data di inizio deve venire prima dell’esame.');
+    return false;
+  }
+  listsRef().add({
+    name,
+    parentId: state.activeListId,
+    color: EXAM_COLORS[childrenOf(state.activeListId).length % EXAM_COLORS.length],
+    starred: false,
+    order: state.lists.length,
+    study: {
+      enabled: true, startDate, examDate,
+      weekdays: [0, 1, 2, 3, 4, 5, 6], phases: ['read'], paceOn: 'read', link: '', notes: '',
+    },
+    createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+  }).catch(e => { console.warn('addExam failed', e); showToast('Impossibile aggiungere l’esame'); });
+  el.examQuickDate.value = '';
+  el.examQuickStart.value = todayKey();
+  return true;
+}
+
+const examTasks = new Map(); // id esame → ultimi task letti, per non lampeggiare
+
+/** Una scheda per esame: ritmo di oggi, "Segna", e l'ingresso ai materiali. */
+function renderExamBox(box) {
+  const holder = document.createElement('li');
+  holder.className = 'study-item exam-cards';
+  el.taskList.appendChild(holder);
+
+  const exams = sortExams(childrenOf(box.id));
+  if (!exams.length) {
+    holder.innerHTML = '<p class="sublists-empty">Nessun esame. Scrivi il nome qui sopra, scegli le date e premi Invio.</p>';
+    return;
+  }
+
+  exams.forEach(exam => {
+    const slot = document.createElement('div');
+    holder.appendChild(slot);
+    const paint = tasks => slot.replaceChildren(buildStudyCard(exam, tasks, {
+      color: getListColorHex(exam),
+      showName: true,
+      openLabel: tasks.some(isMaterial) ? 'Materiali ›' : '+ Aggiungi libri, slide, video ›',
+      onOpen: () => openList(exam.id),
+      onLog: async (task, added) => { await logStudy(exam.id, task, added); load(); },
+    }));
+    const load = () => fetchTasksForList(exam.id).then(tasks => {
+      examTasks.set(exam.id, tasks);
+      paint(tasks);
+    }).catch(e => console.warn('esame non caricato', e));
+    if (examTasks.has(exam.id)) paint(examTasks.get(exam.id));
+    load();
+  });
+}
+
+
+// ============================================================
+// LISTE DI STUDIO (calcoli e schede in study.js)
+// ============================================================
+
+function updateStudyQuickAdd(list) {
+  el.studyQuick.classList.toggle('hidden', !isStudyList(list));
+  el.studyQuickTotal.value = '';
+}
+
+/** Segna `added` pagine/slide/minuti fatti oggi sulla fase che conta per il ritmo. */
+async function logStudy(listId, task, added) {
+  const list = state.lists.find(l => l.id === listId);
+  if (!list) return;
+  const phase = paceOnOf(list.study);
+  const study = withProgress(task.study, phase, (task.study.done?.[phase] || 0) + added, todayKey());
+  const updates = { study };
+  // Completo quando tutte le fasi arrivano al totale; una correzione lo riapre
+  const finished = isStudyFinished(list.study, study);
+  if (finished !== !!task.completed) Object.assign(updates, buildCompleteUpdate(task, finished));
+  await updateTaskInList(listId, task.id, updates, task);
+}
+
+/** Gli esami da studiare oggi: una riga ciascuno, dentro la sezione "Oggi". */
+function addAgendaStudy(allTasks) {
+  const rows = [];
+  state.lists.filter(isStudyList).forEach(list => {
+    const tasks = allTasks.filter(t => t.listId === list.id);
+    const goal = todayGoal(list.study, tasks);
+    // Obiettivo raggiunto = fatto: si rivede con "Completati e saltati", come i task
+    if (!goal || (goal.met && !el.toggleShowCompleted.checked)) return;
+    rows.push(buildStudyRow(list, tasks, goal, {
+      color: getListColorHex(list),
+      tag: parentOf(list)?.name,
+      onOpen: () => {
+        state.detailReturnView = null;
+        openList(list.id);
+      },
+      onLog: async (task, added) => { await logStudy(list.id, task, added); renderTimeline(); },
+    }));
+  });
+  if (!rows.length) return;
+
+  const today = getPeriod('oggi');
+  let section = el.timelineContent.querySelector('.timeline-section[data-period="oggi"]');
+  if (!section) {
+    el.timelineContent.querySelector(':scope > .empty-state')?.remove();
+    section = document.createElement('div');
+    section.className = 'timeline-section';
+    section.dataset.period = 'oggi';
+    section.innerHTML = `
+      <div class="timeline-section-header" style="--period-color:${today.color}">
+        <span class="timeline-section-dot"></span>
+        <span class="timeline-section-label">${today.label}</span>
+        <span class="timeline-section-count">0</span>
+      </div>
+      <div class="timeline-task-list"></div>`;
+    el.timelineContent.prepend(section);
+  }
+  section.querySelector('.timeline-task-list').prepend(...rows);
+  const count = section.querySelector('.timeline-section-count');
+  count.textContent = +count.textContent + rows.length;
+}
+
+function renderDetailStudy(task) {
+  const listId = state.activeListId;
+  const list = state.lists.find(l => l.id === listId);
+  const getTask = () => state.tasks.find(t => t.id === task.id);
+  renderStudyDetail(el.detailStudy, list, task, {
+    getTask,
+    onSave: study => {
+      const current = getTask() || task;
+      const updates = { study };
+      const finished = isStudyFinished(list.study, study);
+      const wasFinished = !!current.study && isStudyFinished(list.study, current.study);
+      if (finished !== wasFinished) Object.assign(updates, buildCompleteUpdate(current, finished));
+      updateTaskInList(listId, task.id, updates, current);
+    },
+  });
+}
+
+function fillStudySettings(list) {
+  const s = list.study || {};
+  const phases = phasesOf(s);
+  el.lsmStudyEnabled.checked = !!s.enabled;
+  el.lsmStudyFields.classList.toggle('hidden', !s.enabled);
+  el.lsmStudyStart.value = s.startDate || '';
+  el.lsmStudyExam.value = s.examDate || '';
+  el.lsmStudyLink.value = s.link || '';
+  el.lsmStudyNotes.value = s.notes || '';
+  el.lsmStudyFields.querySelectorAll('.lsm-day').forEach(b =>
+    b.classList.toggle('active', !s.weekdays?.length || s.weekdays.includes(+b.dataset.dow)));
+  el.lsmStudyFields.querySelectorAll('.lsm-phase').forEach(c => { c.checked = phases.includes(c.value); });
+  el.lsmStudyPaceOn.value = paceOnOf(s);
+  updateStudyPreview();
+}
+
+function readStudySettings() {
+  const fields = el.lsmStudyFields;
+  return {
+    enabled:   el.lsmStudyEnabled.checked,
+    startDate: el.lsmStudyStart.value || null,
+    examDate:  el.lsmStudyExam.value || null,
+    weekdays:  [...fields.querySelectorAll('.lsm-day.active')].map(b => +b.dataset.dow),
+    phases:    [...fields.querySelectorAll('.lsm-phase:checked')].map(c => c.value),
+    paceOn:    el.lsmStudyPaceOn.value,
+    link:      el.lsmStudyLink.value.trim(),
+    notes:     el.lsmStudyNotes.value.trim(),
+  };
+}
+
+/** Anteprima nelle impostazioni: con queste date, quanto viene al giorno. */
+function updateStudyPreview() {
+  const study = readStudySettings();
+  const phases = phasesOf(study);
+  [...el.lsmStudyPaceOn.options].forEach(o => { o.hidden = o.disabled = !phases.includes(o.value); });
+  if (!phases.includes(el.lsmStudyPaceOn.value)) el.lsmStudyPaceOn.value = phases[0];
+  study.paceOn = el.lsmStudyPaceOn.value;
+
+  let text = '';
+  if (study.examDate) {
+    const plan = computePlan(study, state.tasks);
+    if (plan.status === 'past' || plan.status === 'examDay') text = 'La data d’esame è già arrivata.';
+    else {
+      const perDay = plan.pools.filter(p => p.remaining)
+        .map(p => `${p.perDay} ${STUDY_UNITS[p.unit].short} al giorno`).join(' · ');
+      text = `${plan.daysLeft} giorni di studio` + (perDay ? ` → ${perDay}` : '');
+    }
+  }
+  el.lsmStudyPreview.textContent = text;
 }
 
 
@@ -4022,11 +4601,11 @@ function bindSidebarDragDrop() {
   items.forEach(item => {
     item.addEventListener('dragstart', e => { dragSrcList = item; e.dataTransfer.effectAllowed = 'move'; setTimeout(() => item.style.opacity = '0.5', 0); });
     item.addEventListener('dragend', () => { item.style.opacity = ''; items.forEach(i => i.style.borderTop = ''); dragSrcList = null; });
-    item.addEventListener('dragover', e => { e.preventDefault(); items.forEach(i => i.style.borderTop = ''); if (dragSrcList && dragSrcList !== item) item.style.borderTop = '2px solid var(--yellow)'; });
+    item.addEventListener('dragover', e => { e.preventDefault(); items.forEach(i => i.style.borderTop = ''); if (dragSrcList && dragSrcList !== item && dragSrcList.dataset.parent === item.dataset.parent) item.style.borderTop = '2px solid var(--yellow)'; });
     item.addEventListener('drop', e => {
       e.preventDefault();
       items.forEach(i => i.style.borderTop = '');
-      if (!dragSrcList || dragSrcList === item) return;
+      if (!dragSrcList || dragSrcList === item || dragSrcList.dataset.parent !== item.dataset.parent) return;
       const all = [...el.listsNav.querySelectorAll('.nav-item')];
       if (all.indexOf(dragSrcList) < all.indexOf(item)) item.after(dragSrcList);
       else item.before(dragSrcList);
@@ -4155,9 +4734,15 @@ function bindEvents() {
 
   el.btnDeleteList.addEventListener('click', async () => {
     if (!state.activeListId) return;
-    if (!confirm('Eliminare questa lista e tutti i suoi task?')) return;
     const listId = state.activeListId;
-    showHomepage();
+    const parent = parentOf(state.lists.find(l => l.id === listId));
+    const subs = branch(state.lists.find(l => l.id === listId)).slice(1);
+    const question = subs.length
+      ? `Eliminare questa lista con tutto quello che contiene (${subs.map(s => s.name).join(', ')})?`
+      : 'Eliminare questa lista e tutti i suoi task?';
+    if (!confirm(question)) return;
+    if (parent) openList(parent.id); else showHomepage();
+    for (const sub of subs) await deleteList(sub.id);
     await deleteList(listId);
   });
 
@@ -4166,6 +4751,18 @@ function bindEvents() {
     const period   = el.taskPeriodQuick?.value  || null;
     const deadline = el.taskDeadlineQuick?.value || null;
     if (!name) return;
+    if (isExamBox(state.lists.find(l => l.id === state.activeListId))) {
+      if (!addExam(name)) return;
+      el.taskInput.value = '';
+      el.taskInput.focus();
+      return;
+    }
+    if (isTracker(state.lists.find(l => l.id === state.activeListId))) {
+      addTrackerItem(name);
+      el.taskInput.value = '';
+      el.taskInput.focus();
+      return;
+    }
     addTask(name, period, deadline, quickRecurrence);
     el.taskInput.value = '';
     if (el.taskDeadlineQuick) el.taskDeadlineQuick.value = '';
@@ -4514,10 +5111,10 @@ function bindEvents() {
     el.btnTimelineQuickAdd.addEventListener('click', () => {
       // Populate list select with current lists
       el.tlTaskListSel.innerHTML = '';
-      state.lists.forEach(l => {
+      taskLists().forEach(l => {
         const opt = document.createElement('option');
         opt.value = l.id;
-        opt.textContent = l.name;
+        opt.textContent = listPath(l);
         el.tlTaskListSel.appendChild(opt);
       });
       // Populate period select, default to 'oggi'
@@ -4778,6 +5375,39 @@ function bindEvents() {
     });
   }
 
+  // ── Sottoliste ───────────────────────────────────────────────
+  el.btnAddSublist.addEventListener('click', () => showModal(state.activeListId));
+  el.listBreadcrumb.addEventListener('click', () => {
+    const parent = parentOf(state.lists.find(l => l.id === state.activeListId));
+    if (parent) openList(parent.id);
+  });
+  el.lsmKind.addEventListener('change', () => {
+    const special = !!el.lsmKind.value;
+    el.lsmStudyBox.classList.toggle('hidden', special);
+    el.lsmStudyFields.classList.toggle('hidden', special || !el.lsmStudyEnabled.checked);
+    el.lsmMsBox.classList.toggle('hidden', special);
+  });
+
+  // ── Tracker ──────────────────────────────────────────────────
+  el.trackerQuickMode.addEventListener('change', () => {
+    fillLevelFields(el.trackerLevels, +el.trackerQuickMode.value);
+    el.trackerLevels.querySelector('input')?.focus();
+  });
+  el.trackerLevels.addEventListener('keydown', e => { if (e.key === 'Enter') el.btnAddTask.click(); });
+
+  // ── Studio ───────────────────────────────────────────────────
+  el.lsmStudyEnabled.addEventListener('change', () => {
+    el.lsmStudyFields.classList.toggle('hidden', !el.lsmStudyEnabled.checked);
+    // Di solito si comincia oggi: la data si può spostare più in là
+    if (el.lsmStudyEnabled.checked && !el.lsmStudyStart.value) el.lsmStudyStart.value = todayKey();
+    updateStudyPreview();
+  });
+  el.lsmStudyFields.addEventListener('change', updateStudyPreview);
+  el.lsmStudyFields.querySelectorAll('.lsm-day').forEach(b => b.addEventListener('click', () => {
+    b.classList.toggle('active');
+    updateStudyPreview();
+  }));
+
   // ── List settings ────────────────────────────────────────────
   if (el.btnListSettings) {
     el.btnListSettings.addEventListener('click', openListSettings);
@@ -5028,7 +5658,7 @@ function renderCalDayPanel(iso, periodTasks, dlTasks) {
 
   el.calDayPanelContent.innerHTML = '';
   const listNames = {};
-  state.lists.forEach(l => { listNames[l.id] = l.name; });
+  state.lists.forEach(l => { listNames[l.id] = listPath(l); });
 
   // Habit-tracker section — what got completed this day (works for past days too,
   // since it reads from the permanent completion log rather than live task state).
@@ -5330,7 +5960,7 @@ function renderSearchResults(rawQuery, target = el.searchResults) {
   }
 
   const listNames = {};
-  state.lists.forEach(l => { listNames[l.id] = l.name; });
+  state.lists.forEach(l => { listNames[l.id] = listPath(l); });
 
   const matchedTasks = searchCache.tasks
     .filter(t => normalizeSearch(t.name).includes(q))
@@ -5415,10 +6045,10 @@ function escapeHtml(str) {
 function populateDetailListSelect(selectedListId) {
   if (!el.detailList) return;
   el.detailList.innerHTML = '';
-  state.lists.forEach(l => {
+  taskLists().forEach(l => {
     const opt = document.createElement('option');
     opt.value = l.id;
-    opt.textContent = (l.starred ? '★ ' : '') + l.name;
+    opt.textContent = (l.starred ? '★ ' : '') + listPath(l);
     el.detailList.appendChild(opt);
   });
   el.detailList.value = selectedListId || '';
